@@ -1,8 +1,10 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows;
+using System.Windows.Threading;
 using Driftfall.Engine;
 using Driftfall.Models;
+using Driftfall.Native;
 using Driftfall.Services;
 using Forms = System.Windows.Forms;
 
@@ -15,6 +17,9 @@ public partial class App : System.Windows.Application
     private SnowOverlayEngine _engine = null!;
     private TelemetryService _telemetry = null!;
     private MainWindow? _mainWindow;
+    private ChristmasFleetWindow? _fleetWindow;
+    private DispatcherTimer? _hotkeyTimer;
+    private bool _rCtrlWasDown;
     private Forms.NotifyIcon? _trayIcon;
     private Forms.ToolStripMenuItem? _trayToggleItem;
 
@@ -38,6 +43,20 @@ public partial class App : System.Windows.Application
         SetupTrayIcon();
 
         _mainWindow = new MainWindow(_settings, _engine, _telemetry, UpdateTrayStatus);
+        _fleetWindow = new ChristmasFleetWindow(_engine);
+
+        // Lightweight Right-Ctrl hotkey watcher (toggles Christmas Snow-Vac Fleet panel anytime!)
+        _hotkeyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
+        _hotkeyTimer.Tick += (_, _) =>
+        {
+            bool down = (Win32.GetAsyncKeyState(Win32.VK_RCONTROL) & 0x8000) != 0;
+            if (down && !_rCtrlWasDown)
+            {
+                _fleetWindow?.TogglePopup();
+            }
+            _rCtrlWasDown = down;
+        };
+        _hotkeyTimer.Start();
 
         bool autostarted = e.Args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
         if (autostarted)
@@ -102,6 +121,7 @@ public partial class App : System.Windows.Application
 
     private void ExitApp()
     {
+        _hotkeyTimer?.Stop();
         _settings.Save();
         _engine.Dispose();
         _telemetry.Dispose();

@@ -49,6 +49,7 @@ internal static class Win32
     public const nint MA_NOACTIVATE = 3;
     public const int VK_LBUTTON = 0x01;
     public const int VK_RSHIFT = 0xA1;
+    public const int VK_RCONTROL = 0xA3;
     public const nint IDC_ARROW = 32512;
     public const nint IDC_HAND = 32649;
 

@@ -55,12 +55,26 @@ public sealed class SnowOverlayEngine : IDisposable
     private ID2D1SolidColorBrush? _snowBodyBrush;
     private ID2D1SolidColorBrush? _snowRimBrush;
     private ID2D1SolidColorBrush? _snowShadowBrush;
+    private ID2D1SolidColorBrush? _headlightBrush;
+    private ID2D1SolidColorBrush? _augerBrush;
 
     private SnowPhysics? _physics;
     private readonly WindowTracker _windowTracker = new();
     private readonly List<TrackedSurfaceInfo> _trackedSurfaces = new(32);
 
+    private volatile int _pendingRobotSpawns;
+    private volatile int _pendingRobotRemovals;
+    private volatile bool _pendingRobotRecallAll;
+    private volatile float _robotSpeedMult = 1.0f;
+    private volatile int _activeRobotCount;
+
     public bool IsRunning => _running;
+    public int ActiveRobotCount => _activeRobotCount;
+
+    public void SpawnRobot() => Interlocked.Increment(ref _pendingRobotSpawns);
+    public void RemoveOneRobot() => Interlocked.Increment(ref _pendingRobotRemovals);
+    public void RecallAllRobots() => _pendingRobotRecallAll = true;
+    public void SetRobotSpeed(float mult) => _robotSpeedMult = mult;
 
     public SnowOverlayEngine(SnowSettings initialSettings)
     {
@@ -186,6 +200,25 @@ public sealed class SnowOverlayEngine : IDisposable
                     _clearRequested = false;
                     _physics.ClearAllSnow();
                 }
+
+                // Apply pending Snow-Vac Robot commands from the Right-Ctrl Christmas Fleet UI
+                if (_pendingRobotRecallAll)
+                {
+                    _pendingRobotRecallAll = false;
+                    _physics.RecallAllRobots();
+                }
+                while (_pendingRobotSpawns > 0)
+                {
+                    Interlocked.Decrement(ref _pendingRobotSpawns);
+                    _physics.SpawnRobot();
+                }
+                while (_pendingRobotRemovals > 0)
+                {
+                    Interlocked.Decrement(ref _pendingRobotRemovals);
+                    _physics.RemoveOneRobot();
+                }
+                _physics.RobotSpeedMultiplier = _robotSpeedMult;
+                _activeRobotCount = _physics.ActiveRobotCount;
 
                 // Poll cursor position, left mouse button, and Right-Shift shovel key (zero hooks, zero lag!)
                 if (Win32.GetCursorPos(out var pt))
@@ -362,6 +395,8 @@ public sealed class SnowOverlayEngine : IDisposable
         _snowShadowBrush = _d2dContext.CreateSolidColorBrush(new Color4(0.76f, 0.86f, 0.96f, 0.72f));
         _snowBodyBrush = _d2dContext.CreateSolidColorBrush(new Color4(0.95f, 0.98f, 1.0f, 0.94f));
         _snowRimBrush = _d2dContext.CreateSolidColorBrush(new Color4(1.0f, 1.0f, 1.0f, 0.98f));
+        _headlightBrush = _d2dContext.CreateSolidColorBrush(new Color4(1.0f, 0.92f, 0.62f, 0.16f));
+        _augerBrush = _d2dContext.CreateSolidColorBrush(new Color4(0.84f, 0.92f, 0.98f, 0.92f));
     }
 
     private void ClearCanvas()
@@ -422,6 +457,9 @@ public sealed class SnowOverlayEngine : IDisposable
             ctx.Transform = Matrix3x2.Identity;
         }
 
+        // 3b. Render autonomous taskbar Snow-Vac Robots (high-res 256x160 sprite + live animated auger/headlight/hopper)
+        RenderRobots(ctx, phys, atlas);
+
         // 4. Render falling high-resolution snowflakes
         for (int i = 0; i < SnowPhysics.MaxFlakePool; i++)
         {
@@ -473,6 +511,68 @@ public sealed class SnowOverlayEngine : IDisposable
         }
 
         ctx.EndDraw();
+    }
+
+    private void RenderRobots(ID2D1DeviceContext ctx, SnowPhysics phys, SnowflakeAtlas atlas)
+    {
+        const float drawW = 96f;
+        const float drawH = 60f;
+        var src = new Rect(0, 0, SnowflakeAtlas.RobotWidth, SnowflakeAtlas.RobotHeight);
+
+        for (int i = 0; i < SnowPhysics.MaxRobots; i++)
+        {
+            ref readonly var r = ref phys.Robots[i];
+            if (!r.Active) continue;
+
+            // Anchor bottom-center of robot cleanly on taskbar surface Y
+            var flip = r.Dir < 0
+                ? Matrix3x2.CreateScale(-1f, 1f, new Vector2(r.X, r.Y))
+                : Matrix3x2.Identity;
+            ctx.Transform = flip;
+
+            float left = r.X - drawW * 0.5f;
+            float top = r.Y - drawH + 3f;
+
+            // 1. Subtle warm headlight glow beam ahead of the robot
+            ctx.FillEllipse(
+                new Ellipse(new Vector2(r.X + 46f, r.Y - 22f), 24f, 11f),
+                _headlightBrush!);
+
+            // 2. High-res armored winter Snow-Vac Rover body
+            ctx.DrawBitmap(
+                atlas.RobotBitmap,
+                new Rect(left, top, drawW, drawH),
+                1.0f,
+                Vortice.Direct2D1.BitmapInterpolationMode.Linear,
+                src);
+
+            // 3. Live snow fill bar inside the translucent glass hopper window
+            float fillFrac = Math.Clamp(r.HopperMass / 45f, 0f, 1f);
+            if (fillFrac > 0.03f)
+            {
+                float hx = left + 28.5f;
+                float hy = top + 27.5f;
+                float hw = 17.5f;
+                float hh = 6.0f * fillFrac;
+                ctx.FillRectangle(new Rect(hx, hy + (6.0f - hh), hw, hh), _snowRimBrush!);
+            }
+
+            // 4. Live spinning steel auger blades inside the front snow-intake scoop
+            float augerCx = left + 79.5f;
+            float augerCy = top + 43.5f;
+            float augerR = 5.0f;
+            float a1 = r.WheelPhase * 2.2f;
+            for (int b = 0; b < 3; b++)
+            {
+                float ang = a1 + b * (MathF.PI / 3f);
+                ctx.DrawLine(
+                    new Vector2(augerCx - MathF.Cos(ang) * augerR, augerCy - MathF.Sin(ang) * augerR),
+                    new Vector2(augerCx + MathF.Cos(ang) * augerR, augerCy + MathF.Sin(ang) * augerR),
+                    _augerBrush!, 1.35f);
+            }
+
+            ctx.Transform = Matrix3x2.Identity;
+        }
     }
 
     private void RenderAccumulatedSnow(ID2D1DeviceContext ctx, SnowPhysics phys)
@@ -542,6 +642,8 @@ public sealed class SnowOverlayEngine : IDisposable
 
     private void Cleanup()
     {
+        _augerBrush?.Dispose();
+        _headlightBrush?.Dispose();
         _snowRimBrush?.Dispose();
         _snowBodyBrush?.Dispose();
         _snowShadowBrush?.Dispose();

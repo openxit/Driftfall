@@ -14,17 +14,21 @@ public sealed class SnowflakeAtlas : IDisposable
 {
     public const int SpriteSize = 128;
     public const int SnowballSpriteSize = 256;
+    public const int RobotWidth = 256;
+    public const int RobotHeight = 160;
     public const int SpriteCount = 8;
 
     public ID2D1Bitmap1 FlakeAtlas { get; }
     public ID2D1Bitmap1 SnowballBitmap { get; }
     public ID2D1Bitmap1 ShovelBitmap { get; }
+    public ID2D1Bitmap1 RobotBitmap { get; }
 
     public SnowflakeAtlas(ID2D1DeviceContext ctx)
     {
         FlakeAtlas = CreateFlakeAtlas(ctx);
         SnowballBitmap = CreateSnowballBitmap(ctx);
         ShovelBitmap = CreateShovelBitmap(ctx);
+        RobotBitmap = CreateRobotBitmap(ctx);
     }
 
     public Rect GetSourceRect(int spriteIndex)
@@ -363,10 +367,119 @@ public sealed class SnowflakeAtlas : IDisposable
         return bmp;
     }
 
+    /// <summary>
+    /// Renders a highly detailed 256x160 winter snow-vacuum rover facing RIGHT:
+    /// tank treads with 4 bogie wheels, brushed titanium/crimson armor chassis,
+    /// front steel snow-auger intake chute, translucent snow hopper, LiDAR dome,
+    /// warm headlight housing, and angled rear snow-blower cannon.
+    /// </summary>
+    private static ID2D1Bitmap1 CreateRobotBitmap(ID2D1DeviceContext ctx)
+    {
+        var props = new BitmapProperties1(
+            new PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
+            96f, 96f,
+            BitmapOptions.Target);
+
+        var bmp = ctx.CreateBitmap(new SizeI(RobotWidth, RobotHeight), props);
+        var prevTarget = ctx.Target;
+        ctx.Target = bmp;
+
+        ctx.BeginDraw();
+        ctx.Clear(new Color4(0, 0, 0, 0));
+
+        using var shadow = ctx.CreateSolidColorBrush(new Color4(0.03f, 0.05f, 0.09f, 0.45f));
+        using var treadRubber = ctx.CreateSolidColorBrush(new Color4(0.11f, 0.13f, 0.17f, 1.0f));
+        using var treadRim = ctx.CreateSolidColorBrush(new Color4(0.24f, 0.28f, 0.35f, 1.0f));
+        using var wheelHub = ctx.CreateSolidColorBrush(new Color4(0.62f, 0.69f, 0.78f, 1.0f));
+        using var wheelCore = ctx.CreateSolidColorBrush(new Color4(0.18f, 0.21f, 0.27f, 1.0f));
+
+        using var chassisDark = ctx.CreateSolidColorBrush(new Color4(0.16f, 0.20f, 0.26f, 1.0f));
+        using var chassisMid = ctx.CreateSolidColorBrush(new Color4(0.26f, 0.31f, 0.39f, 1.0f));
+        using var armorRed = ctx.CreateSolidColorBrush(new Color4(0.76f, 0.19f, 0.23f, 1.0f));
+        using var armorRedHi = ctx.CreateSolidColorBrush(new Color4(0.92f, 0.34f, 0.36f, 0.90f));
+        using var goldTrim = ctx.CreateSolidColorBrush(new Color4(0.93f, 0.76f, 0.38f, 0.95f));
+        using var chrome = ctx.CreateSolidColorBrush(new Color4(0.84f, 0.90f, 0.96f, 0.95f));
+        using var glassBg = ctx.CreateSolidColorBrush(new Color4(0.10f, 0.16f, 0.24f, 0.88f));
+        using var glassGlint = ctx.CreateSolidColorBrush(new Color4(0.82f, 0.94f, 1.0f, 0.38f));
+        using var ledCyan = ctx.CreateSolidColorBrush(new Color4(0.45f, 0.86f, 1.0f, 0.98f));
+        using var ledAmber = ctx.CreateSolidColorBrush(new Color4(1.0f, 0.84f, 0.42f, 0.98f));
+
+        // 1. Contact ground shadow
+        ctx.FillEllipse(new Ellipse(new Vector2(126, 149), 96, 7), shadow);
+
+        // 2. Rear angled Snow-Blower Cannon / Exhaust Chute (top-left, angled up & back/forward)
+        ctx.Transform = Matrix3x2.CreateRotation(-0.42f, new Vector2(78, 52));
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(64, 16, 28, 46), 6, 6), chassisDark);
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(68, 20, 20, 38), 4, 4), chassisMid);
+        // Cannon deflector hood & chrome nozzle rim
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(58, 10, 38, 13), 5, 5), armorRed);
+        ctx.DrawLine(new Vector2(61, 13), new Vector2(93, 13), goldTrim, 2.0f);
+        ctx.Transform = Matrix3x2.Identity;
+
+        // 3. Top LiDAR / Navigation Sensor Turret Dome
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(126, 40, 36, 22), 9, 9), chassisDark);
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(130, 46, 28, 9), 4, 4), glassBg);
+        ctx.DrawLine(new Vector2(134, 50.5f), new Vector2(154, 50.5f), ledCyan, 2.8f);
+        ctx.DrawRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(126, 40, 36, 22), 9, 9), chrome, 1.2f);
+
+        // 4. Main Low-Profile Armored Chassis Body
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(46, 58, 152, 62), 20, 20), chassisDark);
+        // Upper winter-crimson armored shell
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(52, 61, 140, 34), 16, 16), armorRed);
+        // Specular highlight along top shell
+        ctx.DrawLine(new Vector2(72, 65), new Vector2(172, 65), armorRedHi, 2.5f);
+        // Crisp festive gold trim line
+        ctx.DrawLine(new Vector2(54, 93), new Vector2(190, 93), goldTrim, 2.4f);
+
+        // 5. Translucent Snow-Hopper Window (center-left of body)
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(74, 70, 50, 20), 6, 6), glassBg);
+        ctx.DrawLine(new Vector2(79, 74), new Vector2(118, 74), glassGlint, 2.2f);
+        ctx.DrawRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(74, 70, 50, 20), 6, 6), chrome, 1.3f);
+
+        // Side ventilation louvers (rear)
+        for (int i = 0; i < 3; i++)
+            ctx.DrawLine(new Vector2(56, 72 + i * 6), new Vector2(67, 72 + i * 6), chassisDark, 2.2f);
+
+        // 6. Front Sensor Eye & Warm Headlight Housing (right side)
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(178, 70, 22, 16), 5, 5), chassisDark);
+        ctx.FillEllipse(new Ellipse(new Vector2(193, 78), 5.5f, 5.5f), ledAmber);
+        ctx.DrawEllipse(new Ellipse(new Vector2(193, 78), 5.5f, 5.5f), chrome, 1.2f);
+
+        // 7. Heavy Front Steel Snow-Intake Scoop / Auger Housing (far right)
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(188, 94, 42, 46), 8, 8), chassisMid);
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(196, 100, 32, 34), 6, 6), treadRubber);
+        // Chrome scraper lip at bottom front
+        ctx.DrawLine(new Vector2(194, 139), new Vector2(236, 139), chrome, 4.0f);
+        ctx.DrawLine(new Vector2(226, 98), new Vector2(236, 139), chrome, 2.6f);
+        // Side armor plate bolt accents
+        ctx.FillEllipse(new Ellipse(new Vector2(194, 102), 2.2f, 2.2f), chrome);
+        ctx.FillEllipse(new Ellipse(new Vector2(194, 130), 2.2f, 2.2f), chrome);
+
+        // 8. Heavy Rubber Tank-Tread Track Unit (bottom)
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(40, 108, 152, 38), 19, 19), treadRubber);
+        ctx.DrawRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(42, 110, 148, 34), 17, 17), treadRim, 2.5f);
+
+        // 4 Bogie Wheels inside the track
+        float[] wheelXs = { 62f, 98f, 134f, 170f };
+        for (int i = 0; i < wheelXs.Length; i++)
+        {
+            float wx = wheelXs[i];
+            float wy = 127f;
+            ctx.FillEllipse(new Ellipse(new Vector2(wx, wy), 12.5f, 12.5f), wheelHub);
+            ctx.FillEllipse(new Ellipse(new Vector2(wx, wy), 6.0f, 6.0f), wheelCore);
+            ctx.FillEllipse(new Ellipse(new Vector2(wx, wy), 2.4f, 2.4f), goldTrim);
+        }
+
+        ctx.EndDraw();
+        ctx.Target = prevTarget;
+        return bmp;
+    }
+
     public void Dispose()
     {
         FlakeAtlas.Dispose();
         SnowballBitmap.Dispose();
         ShovelBitmap.Dispose();
+        RobotBitmap.Dispose();
     }
 }

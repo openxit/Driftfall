@@ -50,6 +50,18 @@ public struct Snowball
     public float Life;
 }
 
+public struct SnowRobot
+{
+    public bool Active;
+    public float X;
+    public float Y;
+    public int Dir;           // +1 = driving right, -1 = driving left
+    public float WheelPhase;  // Animates bogie wheels & front snow auger
+    public float HopperMass;  // Snow currently inside the robot's snow tank
+    public float BlastCooldown;
+    public bool IsVacuuming;
+}
+
 public sealed class SnowSurface
 {
     public const float CellSize = 4f;
@@ -195,11 +207,26 @@ public sealed class SnowPhysics
     public const int MaxFlakePool = 1200;
     public const int MaxLoosePool = 4000;
     public const int MaxSnowballs = 16;
+    public const int MaxRobots = 6;
 
     public readonly Snowflake[] Flakes = new Snowflake[MaxFlakePool];
     public readonly LooseGrain[] Loose = new LooseGrain[MaxLoosePool];
     public readonly Snowball[] Snowballs = new Snowball[MaxSnowballs];
+    public readonly SnowRobot[] Robots = new SnowRobot[MaxRobots];
     public readonly Dictionary<long, SnowSurface> Surfaces = new(32);
+
+    public float RobotSpeedMultiplier { get; set; } = 1.0f;
+
+    public int ActiveRobotCount
+    {
+        get
+        {
+            int c = 0;
+            for (int i = 0; i < MaxRobots; i++)
+                if (Robots[i].Active) c++;
+            return c;
+        }
+    }
 
     private readonly List<long> _staleSurfaceIds = new(16);
     private readonly Random _rng = new();
@@ -262,6 +289,61 @@ public sealed class SnowPhysics
         _mouseY = localY;
         _mouseDown = isDown;
         _shovelDown = rightShiftDown;
+    }
+
+    public bool SpawnRobot()
+    {
+        int slot = -1;
+        for (int i = 0; i < MaxRobots; i++)
+        {
+            if (!Robots[i].Active) { slot = i; break; }
+        }
+        if (slot < 0) return false;
+
+        // Find primary taskbar/floor surface to spawn on
+        float spawnY = _height - 40f;
+        float minX = 80f, maxX = MathF.Max(160f, _width - 80f);
+        foreach (var s in Surfaces.Values)
+        {
+            if (s.IsTaskbarOrFloor)
+            {
+                spawnY = s.Y;
+                minX = s.Left + 60f;
+                maxX = s.Right - 60f;
+                break;
+            }
+        }
+
+        Robots[slot] = new SnowRobot
+        {
+            Active = true,
+            X = minX + (float)_rng.NextDouble() * MathF.Max(10f, maxX - minX),
+            Y = spawnY,
+            Dir = _rng.Next(2) == 0 ? 1 : -1,
+            WheelPhase = 0f,
+            HopperMass = 0f,
+            BlastCooldown = 0f,
+            IsVacuuming = false
+        };
+        return true;
+    }
+
+    public void RemoveOneRobot()
+    {
+        for (int i = MaxRobots - 1; i >= 0; i--)
+        {
+            if (Robots[i].Active)
+            {
+                Robots[i].Active = false;
+                return;
+            }
+        }
+    }
+
+    public void RecallAllRobots()
+    {
+        for (int i = 0; i < MaxRobots; i++)
+            Robots[i].Active = false;
     }
 
     public void ClearAllSnow()
@@ -667,6 +749,9 @@ public sealed class SnowPhysics
         // 4. Interactive Snowball Rolling & Mass-Conserving Throw/Splat Physics
         UpdateMouseSnowballs(dt, settings, maxPile);
 
+        // 4b. Autonomous Taskbar Snow-Vac Robots
+        UpdateRobots(dt);
+
         // 5. Smooth angle-of-repose relaxation every frame (prevents tall spiky stripes) & optional Auto-Melt
         float melt = settings.AutoDespawn ? (float)settings.DespawnRate * dt : 0f;
 
@@ -708,6 +793,126 @@ public sealed class SnowPhysics
                 if (h[c] > 0.05f) anyLeft = true;
             }
             surf.HasSnow = anyLeft;
+        }
+    }
+
+    private void UpdateRobots(float dt)
+    {
+        float speedMult = Math.Clamp(RobotSpeedMultiplier, 0.4f, 3.0f);
+
+        // Find overall taskbar/floor patrol span across monitors
+        float floorMinX = 0f;
+        float floorMaxX = _width;
+        bool hasFloor = false;
+        foreach (var s in Surfaces.Values)
+        {
+            if (!s.IsTaskbarOrFloor) continue;
+            if (!hasFloor)
+            {
+                floorMinX = s.Left;
+                floorMaxX = s.Right;
+                hasFloor = true;
+            }
+            else
+            {
+                floorMinX = MathF.Min(floorMinX, s.Left);
+                floorMaxX = MathF.Max(floorMaxX, s.Right);
+            }
+        }
+
+        for (int i = 0; i < MaxRobots; i++)
+        {
+            ref var r = ref Robots[i];
+            if (!r.Active) continue;
+
+            // Find the taskbar/floor surface directly under this robot
+            SnowSurface? activeFloor = null;
+            foreach (var s in Surfaces.Values)
+            {
+                if (s.IsTaskbarOrFloor && r.X >= s.Left - 20f && r.X <= s.Right + 20f)
+                {
+                    activeFloor = s;
+                    break;
+                }
+            }
+
+            if (activeFloor is not null)
+                r.Y = activeFloor.Y;
+            else
+                r.Y = _height - 40f;
+
+            // Vacuum snow directly in front of the intake auger!
+            r.IsVacuuming = false;
+            float intakeX = r.X + r.Dir * 36f;
+            float snowAhead = activeFloor is not null ? activeFloor.SampleHeight(intakeX) : 0f;
+
+            if (activeFloor is not null && activeFloor.HasSnow)
+            {
+                float scooped = activeFloor.Scoop(intakeX, 24f);
+                if (scooped > 0.08f)
+                {
+                    r.HopperMass = MathF.Min(120f, r.HopperMass + scooped);
+                    r.IsVacuuming = true;
+                }
+            }
+
+            // Slow down slightly while plowing deep drifts, cruise smoothly on clear taskbar
+            float baseSpeed = (snowAhead > 12f ? 62f : 94f) * speedMult;
+            r.X += r.Dir * baseSpeed * dt;
+            r.WheelPhase += baseSpeed * dt * 0.18f;
+
+            // Reverse smoothly at desktop outer edges
+            float leftBound = floorMinX + 54f;
+            float rightBound = MathF.Max(leftBound + 40f, floorMaxX - 54f);
+            if (r.X <= leftBound)
+            {
+                r.X = leftBound;
+                r.Dir = 1;
+            }
+            else if (r.X >= rightBound)
+            {
+                r.X = rightBound;
+                r.Dir = -1;
+            }
+
+            // Launch collected snow out past the nearest monitor edge using the top snow-blower cannon!
+            r.BlastCooldown -= dt;
+            if (r.HopperMass >= 4.5f && r.BlastCooldown <= 0f)
+            {
+                r.BlastCooldown = 0.075f / MathF.Sqrt(speedMult);
+                float blastMass = MathF.Min(r.HopperMass, 11f);
+                r.HopperMass -= blastMass;
+
+                // Aim toward the nearest outer monitor edge so snow arcs cleanly out of the screen!
+                float distLeft = r.X;
+                float distRight = _width - r.X;
+                float targetDir = distLeft < distRight ? -1f : 1f;
+                float distEdge = MathF.Min(distLeft, distRight);
+
+                // Compute strong ballistic velocity so snow reaches past the monitor edge and exits screen
+                float launchVx = targetDir * Math.Clamp(340f + distEdge * 0.92f, 360f, 1350f);
+                float launchVy = -Math.Clamp(340f + distEdge * 0.36f, 340f, 760f);
+
+                // Cannon nozzle world position (top-rear of robot)
+                float nozzleX = r.X - r.Dir * 18f;
+                float nozzleY = r.Y - 48f;
+
+                int puffs = Math.Clamp((int)MathF.Ceiling(blastMass / 3.2f), 2, 5);
+                float massPerPuff = blastMass / puffs;
+                float visSize = MassToClumpDiameter(massPerPuff);
+
+                for (int k = 0; k < puffs; k++)
+                {
+                    SpawnLooseGrain(
+                        nozzleX + (float)(_rng.NextDouble() * 8 - 4),
+                        nozzleY + (float)(_rng.NextDouble() * 6 - 3),
+                        launchVx + (float)(_rng.NextDouble() * 80 - 40),
+                        launchVy + (float)(_rng.NextDouble() * 70 - 35),
+                        visSize,
+                        massPerPuff,
+                        canExitScreen: true);
+                }
+            }
         }
     }
 
