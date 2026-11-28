@@ -40,6 +40,13 @@ internal static class Win32
     public const int WM_QUIT = 0x0012;
     public const int WM_DESTROY = 0x0002;
     public const int WM_DISPLAYCHANGE = 0x007E;
+    public const int WM_NCHITTEST = 0x0084;
+    public const int WM_MOUSEACTIVATE = 0x0021;
+
+    public const nint HTTRANSPARENT = -1;
+    public const nint MA_NOACTIVATE = 3;
+    public const int VK_LBUTTON = 0x01;
+    public const nint IDC_ARROW = 32512;
 
     public const uint PM_REMOVE = 0x0001;
 
@@ -198,6 +205,12 @@ internal static class Win32
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    public static extern nint LoadCursor(nint hInstance, nint lpCursorName);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern nint GetModuleHandle(string? lpModuleName);

@@ -28,12 +28,10 @@ public sealed class SnowOverlayEngine : IDisposable
     private volatile bool _running;
     private volatile bool _clearRequested;
 
-    // Pinned delegates so GC never collects Win32 callbacks
+    // Pinned delegate so GC never collects Win32 callback
     private Win32.WndProc? _wndProcDelegate;
-    private Win32.LowLevelMouseProc? _mouseHookDelegate;
 
     private nint _hwnd;
-    private nint _mouseHook;
     private int _virtX;
     private int _virtY;
     private int _virtW;
@@ -107,7 +105,6 @@ public sealed class SnowOverlayEngine : IDisposable
         {
             CreateOverlayWindow();
             InitDirectComposition();
-            InstallMouseHook();
 
             _physics = new SnowPhysics(_virtW, _virtH);
 
@@ -163,6 +160,13 @@ public sealed class SnowOverlayEngine : IDisposable
                         Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
                 }
 
+                // Poll cursor position & left button state cleanly (zero hooks, zero input lag!)
+                if (cfg.InteractiveSnowballs && Win32.GetCursorPos(out var pt))
+                {
+                    bool lmbDown = (Win32.GetAsyncKeyState(Win32.VK_LBUTTON) & 0x8000) != 0;
+                    _physics.OnMouseEvent(lmbDown, pt.X - _virtX, pt.Y - _virtY);
+                }
+
                 _physics.Step(dt, cfg);
                 RenderFrame();
 
@@ -205,11 +209,15 @@ public sealed class SnowOverlayEngine : IDisposable
             cbSize = (uint)Marshal.SizeOf<Win32.WNDCLASSEX>(),
             lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcDelegate),
             hInstance = hInst,
+            hCursor = Win32.LoadCursor(0, Win32.IDC_ARROW),
             lpszClassName = OverlayClassName
         };
         Win32.RegisterClassEx(ref wc);
 
+        // WS_EX_NOREDIRECTIONBITMAP (transparent DirectComposition surface)
+        // + WS_EX_LAYERED | WS_EX_TRANSPARENT (100% OS-level click-through)
         int exStyle = Win32.WS_EX_NOREDIRECTIONBITMAP
+                    | Win32.WS_EX_LAYERED
                     | Win32.WS_EX_TOPMOST
                     | Win32.WS_EX_TRANSPARENT
                     | Win32.WS_EX_TOOLWINDOW
@@ -229,6 +237,10 @@ public sealed class SnowOverlayEngine : IDisposable
 
     private nint OverlayWndProc(nint hWnd, uint msg, nint wParam, nint lParam)
     {
+        if (msg == Win32.WM_NCHITTEST)
+            return Win32.HTTRANSPARENT;
+        if (msg == Win32.WM_MOUSEACTIVATE)
+            return Win32.MA_NOACTIVATE;
         return Win32.DefWindowProc(hWnd, msg, wParam, lParam);
     }
 
@@ -296,35 +308,6 @@ public sealed class SnowOverlayEngine : IDisposable
         _snowShadowBrush = _d2dContext.CreateSolidColorBrush(new Color4(0.76f, 0.86f, 0.96f, 0.72f));
         _snowBodyBrush = _d2dContext.CreateSolidColorBrush(new Color4(0.95f, 0.98f, 1.0f, 0.94f));
         _snowRimBrush = _d2dContext.CreateSolidColorBrush(new Color4(1.0f, 1.0f, 1.0f, 0.98f));
-    }
-
-    private void InstallMouseHook()
-    {
-        _mouseHookDelegate = MouseHookCallback;
-        _mouseHook = Win32.SetWindowsHookEx(Win32.WH_MOUSE_LL, _mouseHookDelegate, 0, 0);
-    }
-
-    private nint MouseHookCallback(int nCode, nint wParam, nint lParam)
-    {
-        if (nCode >= 0 && _physics is not null)
-        {
-            int msg = (int)wParam;
-            if (msg == Win32.WM_MOUSEMOVE || msg == Win32.WM_LBUTTONDOWN || msg == Win32.WM_LBUTTONUP)
-            {
-                var info = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
-                float lx = info.pt.X - _virtX;
-                float ly = info.pt.Y - _virtY;
-
-                if (msg == Win32.WM_MOUSEMOVE)
-                    _physics.OnMouseMove(lx, ly);
-                else if (msg == Win32.WM_LBUTTONDOWN)
-                    _physics.OnMouseEvent(true, lx, ly);
-                else if (msg == Win32.WM_LBUTTONUP)
-                    _physics.OnMouseEvent(false, lx, ly);
-            }
-        }
-        // Always pass through so normal desktop/app clicking is NEVER blocked!
-        return Win32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
 
     private void RenderFrame()
@@ -472,12 +455,6 @@ public sealed class SnowOverlayEngine : IDisposable
 
     private void Cleanup()
     {
-        if (_mouseHook != 0)
-        {
-            Win32.UnhookWindowsHookEx(_mouseHook);
-            _mouseHook = 0;
-        }
-
         _snowRimBrush?.Dispose();
         _snowBodyBrush?.Dispose();
         _snowShadowBrush?.Dispose();
