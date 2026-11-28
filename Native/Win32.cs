@@ -46,6 +46,7 @@ internal static class Win32
     public const nint HTTRANSPARENT = -1;
     public const nint MA_NOACTIVATE = 3;
     public const int VK_LBUTTON = 0x01;
+    public const int VK_RSHIFT = 0xA1;
     public const nint IDC_ARROW = 32512;
 
     public const uint PM_REMOVE = 0x0001;

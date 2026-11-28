@@ -32,7 +32,7 @@
                     <TextBlock Text="Driftfall" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                     <Border Background="#1C222D" BorderBrush="#28303F" BorderThickness="1" CornerRadius="4"
                             Padding="6,1" Margin="9,2,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="v1.1.2" FontSize="10.5" Foreground="{StaticResource TextSecondary}"/>
+                        <TextBlock Text="v1.2.0" FontSize="10.5" Foreground="{StaticResource TextSecondary}"/>
                     </Border>
                 </StackPanel>
                 <TextBlock x:Name="StatusSubtitle" Text="Stopped — click Start to enable desktop snow"
@@ -225,11 +225,11 @@
                                       HorizontalAlignment="Right" Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed"/>
                         </DockPanel>
 
-                        <!-- Interactive Snowballs -->
+                        <!-- Interactive Snowballs & Shovel -->
                         <DockPanel Margin="0,0,0,11">
                             <StackPanel>
-                                <TextBlock Text="Interactive Snowball Rolling" FontSize="12.5" Foreground="{StaticResource TextPrimary}"/>
-                                <TextBlock Text="Hold left mouse button on snow and drag to roll &amp; throw"
+                                <TextBlock Text="Interactive Snowballs &amp; Snowmen" FontSize="12.5" Foreground="{StaticResource TextPrimary}"/>
+                                <TextBlock Text="Left-drag snow to roll, stack snowmen, or hold Right Shift to shovel off-screen"
                                            FontSize="11" Foreground="{StaticResource TextSecondary}"/>
                             </StackPanel>
                             <CheckBox x:Name="SnowballToggle" Style="{StaticResource ToggleSwitch}"

@@ -24,6 +24,7 @@ public struct Snowflake
 public struct LooseGrain
 {
     public bool Active;
+    public bool CanExitScreen; // True when flung by the Right-Shift shovel so snow can be cleared off-screen!
     public float X;
     public float Y;
     public float Vx;
@@ -38,6 +39,7 @@ public struct Snowball
 {
     public bool Active;
     public bool HeldByMouse;
+    public int StackedOnIndex; // -1 if on ground/air, >= 0 if stacked on another snowball (Snowman!)
     public float X;
     public float Y;
     public float Vx;
@@ -208,9 +210,10 @@ public sealed class SnowPhysics
     private float _width;
     private float _height;
 
-    // Mouse snowball state
+    // Mouse snowball & Right-Shift shovel state
     private volatile bool _mouseDown;
     private volatile bool _mouseWasDown;
+    private volatile bool _shovelDown;
     private float _mouseX;
     private float _mouseY;
     private float _prevMouseX;
@@ -218,6 +221,12 @@ public sealed class SnowPhysics
     private float _mouseVelX;
     private float _mouseVelY;
     private int _heldSnowballIdx = -1;
+
+    // Public render state for the Right-Shift snow shovel cursor
+    public bool ShovelActive => _shovelDown;
+    public float ShovelX => _mouseX;
+    public float ShovelY => _mouseY;
+    public float ShovelTilt { get; private set; }
 
     public SnowPhysics(float width, float height)
     {
@@ -231,11 +240,12 @@ public sealed class SnowPhysics
         _height = Math.Max(1, height);
     }
 
-    public void OnMouseEvent(bool isDown, float localX, float localY)
+    public void OnMouseEvent(bool isDown, bool rightShiftDown, float localX, float localY)
     {
         _mouseX = localX;
         _mouseY = localY;
         _mouseDown = isDown;
+        _shovelDown = rightShiftDown;
     }
 
     public void ClearAllSnow()
@@ -250,10 +260,11 @@ public sealed class SnowPhysics
         _heldSnowballIdx = -1;
     }
 
-    public static float MassToSnowballRadius(float mass)
+    public static float MassToSnowballRadius(float mass, bool noLimit = false)
     {
-        // Visibly grows from tiny 6px starter ball up to massive 68px boulder as you roll up snow!
-        return Math.Clamp(5.5f + MathF.Sqrt(MathF.Max(0f, mass) * 2.35f), 5.5f, 68f);
+        // Grows smoothly from 5.5px up to giant snow boulders (160px normal, 280px in No Limit mode!)
+        float maxR = noLimit ? 280f : 160f;
+        return Math.Clamp(5.5f + MathF.Sqrt(MathF.Max(0f, mass) * 2.5f), 5.5f, maxR);
     }
 
     public void SyncSurfaces(List<TrackedSurfaceInfo> tracked, float dt)
@@ -448,13 +459,14 @@ public sealed class SnowPhysics
         }
     }
 
-    private void SpawnLooseGrain(float x, float y, float vx, float vy, float visualSize, float mass)
+    private void SpawnLooseGrain(float x, float y, float vx, float vy, float visualSize, float mass, bool canExitScreen = false)
     {
         int idx = _looseCursor;
         _looseCursor = (_looseCursor + 1) % MaxLoosePool;
         Loose[idx] = new LooseGrain
         {
             Active = true,
+            CanExitScreen = canExitScreen,
             X = x,
             Y = y,
             Vx = vx,
@@ -570,21 +582,33 @@ public sealed class SnowPhysics
             g.X += g.Vx * dt;
             g.Y += g.Vy * dt;
 
-            // Keep loose snow chunks inside outer desktop edges so no mass is lost off-screen
-            if (g.X < 2f)
+            if (g.CanExitScreen)
             {
-                g.X = 2f;
-                g.Vx = MathF.Abs(g.Vx) * 0.38f;
+                // Shoveled snow flies straight out of the screen and disappears!
+                if (g.X < -30f || g.X > _width + 30f || g.Y < -40f || g.Y > _height + 40f)
+                {
+                    g.Active = false;
+                    continue;
+                }
             }
-            else if (g.X > _width - 2f)
+            else
             {
-                g.X = _width - 2f;
-                g.Vx = -MathF.Abs(g.Vx) * 0.38f;
-            }
-            if (g.Y < 2f)
-            {
-                g.Y = 2f;
-                g.Vy = MathF.Abs(g.Vy) * 0.30f;
+                // Normal falling/bouncing snow stays inside outer desktop edges so no mass is lost
+                if (g.X < 2f)
+                {
+                    g.X = 2f;
+                    g.Vx = MathF.Abs(g.Vx) * 0.38f;
+                }
+                else if (g.X > _width - 2f)
+                {
+                    g.X = _width - 2f;
+                    g.Vx = -MathF.Abs(g.Vx) * 0.38f;
+                }
+                if (g.Y < 2f)
+                {
+                    g.Y = 2f;
+                    g.Vy = MathF.Abs(g.Vy) * 0.30f;
+                }
             }
 
             if (g.Y > _height + 40f)
@@ -668,12 +692,89 @@ public sealed class SnowPhysics
     {
         float rawVx = (_mouseX - _prevMouseX) / dt;
         float rawVy = (_mouseY - _prevMouseY) / dt;
-        _mouseVelX = _mouseVelX * 0.60f + Math.Clamp(rawVx, -1800f, 1800f) * 0.40f;
-        _mouseVelY = _mouseVelY * 0.60f + Math.Clamp(rawVy, -1800f, 1800f) * 0.40f;
+        _mouseVelX = _mouseVelX * 0.60f + Math.Clamp(rawVx, -2200f, 2200f) * 0.40f;
+        _mouseVelY = _mouseVelY * 0.60f + Math.Clamp(rawVy, -2200f, 2200f) * 0.40f;
         _prevMouseX = _mouseX;
         _prevMouseY = _mouseY;
 
-        if (settings.InteractiveSnowballs)
+        bool noLimit = settings.NoSnowLimit;
+
+        // 0. RIGHT-SHIFT SNOW SHOVEL MODE: scoop & fling snow straight off the monitor edges!
+        if (_shovelDown)
+        {
+            // Release any held snowball if user switches to shovel
+            if (_heldSnowballIdx >= 0)
+            {
+                Snowballs[_heldSnowballIdx].HeldByMouse = false;
+                _heldSnowballIdx = -1;
+            }
+
+            // Smooth natural shovel tilt based on horizontal flick velocity
+            float targetTilt = Math.Clamp(_mouseVelX * 0.00055f, -0.55f, 0.55f);
+            ShovelTilt = ShovelTilt * 0.72f + targetTilt * 0.28f;
+
+            float mouseSpeed = MathF.Sqrt(_mouseVelX * _mouseVelX + _mouseVelY * _mouseVelY);
+
+            // Shovel scoops snow from surfaces along cursor and flings it with CanExitScreen = true!
+            foreach (var surf in Surfaces.Values)
+            {
+                if (!surf.HasSnow) continue;
+                if (_mouseX < surf.Left - 36f || _mouseX > surf.Right + 36f) continue;
+
+                float h = surf.SampleHeight(_mouseX);
+                if (h < 0.8f)
+                    h = MathF.Max(surf.SampleHeight(_mouseX - 18f), surf.SampleHeight(_mouseX + 18f));
+
+                if (h >= 0.8f && _mouseY >= surf.Y - h - 26f && _mouseY <= surf.Y + 26f)
+                {
+                    float scooped = surf.Scoop(_mouseX, 34f);
+                    if (scooped > 0.15f)
+                    {
+                        // Fling chunks strongly in cursor direction (with upward lift so they arc out of the screen!)
+                        int chunks = Math.Clamp((int)(scooped * 0.45f), 4, 24);
+                        float massPerChunk = scooped / chunks;
+                        float flingVx = MathF.Abs(_mouseVelX) > 40f
+                            ? _mouseVelX * 1.15f
+                            : (_mouseX < _width * 0.5f ? -320f : 320f);
+                        float flingVy = MathF.Min(-160f, _mouseVelY * 0.95f - 140f);
+
+                        for (int k = 0; k < chunks; k++)
+                        {
+                            float vx = flingVx + (float)(_rng.NextDouble() * 140 - 70);
+                            float vy = flingVy + (float)(_rng.NextDouble() * 110 - 55);
+                            float visSize = Math.Clamp(3.8f + massPerChunk * 0.8f, 3.8f, 13.0f);
+                            SpawnLooseGrain(
+                                _mouseX + (float)(_rng.NextDouble() * 34 - 17),
+                                MathF.Min(_mouseY, surf.Y - 4f) - (float)(_rng.NextDouble() * 12),
+                                vx, vy, visSize, massPerChunk,
+                                canExitScreen: true);
+                        }
+                    }
+                }
+            }
+
+            // Shovel can also smack/fling snowballs away!
+            if (mouseSpeed > 80f)
+            {
+                for (int i = 0; i < MaxSnowballs; i++)
+                {
+                    ref var sb = ref Snowballs[i];
+                    if (!sb.Active || sb.HeldByMouse) continue;
+                    float dx = sb.X - _mouseX;
+                    float dy = sb.Y - _mouseY;
+                    float reach = sb.Radius + 30f;
+                    if (dx * dx + dy * dy <= reach * reach)
+                    {
+                        sb.StackedOnIndex = -1;
+                        sb.Vx = _mouseVelX * 0.85f;
+                        sb.Vy = MathF.Min(-180f, _mouseVelY * 0.85f - 120f);
+                    }
+                }
+            }
+
+            _mouseWasDown = _mouseDown;
+        }
+        else if (settings.InteractiveSnowballs)
         {
             if (_mouseDown && !_mouseWasDown)
             {
@@ -684,25 +785,28 @@ public sealed class SnowPhysics
                     _heldSnowballIdx = pickedIdx;
                     ref var existing = ref Snowballs[pickedIdx];
                     existing.HeldByMouse = true;
+                    existing.StackedOnIndex = -1;
                     existing.Vx = 0f;
                     existing.Vy = 0f;
                     existing.Life = 60f;
+                    UnstackAbove(pickedIdx);
                 }
                 else if (IsNearAccumulatedSnow(_mouseX, _mouseY, out var surf))
                 {
                     // 2. Otherwise start rolling a brand-new snowball from accumulated snow
-                    float initialScoop = surf.Scoop(_mouseX, 12f);
+                    float initialScoop = surf.Scoop(_mouseX, 14f);
                     if (initialScoop > 0.2f)
                     {
                         _heldSnowballIdx = AllocateSnowball();
                         if (_heldSnowballIdx >= 0)
                         {
                             float startMass = initialScoop;
-                            float startR = MassToSnowballRadius(startMass);
+                            float startR = MassToSnowballRadius(startMass, noLimit);
                             Snowballs[_heldSnowballIdx] = new Snowball
                             {
                                 Active = true,
                                 HeldByMouse = true,
+                                StackedOnIndex = -1,
                                 X = _mouseX,
                                 Y = MathF.Min(_mouseY, surf.Y - startR * 0.8f),
                                 Mass = startMass,
@@ -736,18 +840,17 @@ public sealed class SnowPhysics
                         if (sb.X < surf.Left - sb.Radius || sb.X > surf.Right + sb.Radius) continue;
 
                         float distY = surf.Y - sb.Y;
-                        if (distY >= -20f && distY <= sb.Radius + 32f)
+                        if (distY >= -24f && distY <= sb.Radius + 36f)
                         {
-                            if (MathF.Abs(_mouseY - surf.Y) < sb.Radius + 28f)
+                            if (MathF.Abs(_mouseY - surf.Y) < sb.Radius + 30f)
                                 sb.Y = MathF.Min(sb.Y, surf.Y - sb.Radius * 0.85f);
 
-                            float scooped = surf.Scoop(sb.X, MathF.Max(10f, sb.Radius * 1.15f));
+                            float scooped = surf.Scoop(sb.X, MathF.Max(12f, sb.Radius * 1.15f));
                             if (scooped > 0.05f)
                             {
                                 sb.Mass += scooped;
-                                sb.Radius = MassToSnowballRadius(sb.Mass);
+                                sb.Radius = MassToSnowballRadius(sb.Mass, noLimit);
 
-                                // Kick up tiny powder spray while rolling
                                 if (_rng.NextDouble() < 0.50)
                                 {
                                     float sprayMass = MathF.Min(0.8f, scooped * 0.08f);
@@ -776,29 +879,55 @@ public sealed class SnowPhysics
                 }
                 _heldSnowballIdx = -1;
             }
+            _mouseWasDown = _mouseDown;
         }
         else if (_heldSnowballIdx >= 0)
         {
             Snowballs[_heldSnowballIdx].HeldByMouse = false;
             _heldSnowballIdx = -1;
+            _mouseWasDown = _mouseDown;
+        }
+        else
+        {
+            _mouseWasDown = _mouseDown;
         }
 
-        _mouseWasDown = _mouseDown;
-
-        // Simulate free-flying / rolling snowballs
+        // Simulate free-flying / rolling / stacked snowballs
         for (int i = 0; i < MaxSnowballs; i++)
         {
             ref var sb = ref Snowballs[i];
             if (!sb.Active || sb.HeldByMouse) continue;
 
-            // Only expire resting snowballs if AutoDespawn is enabled; otherwise keep them on the ground to pick up!
             if (settings.AutoDespawn)
                 sb.Life -= dt;
 
-            if (sb.Life <= 0f || sb.Y > _height + 100f || sb.X < -120f || sb.X > _width + 120f)
+            if (sb.Life <= 0f || sb.Y > _height + 240f || sb.X < -240f || sb.X > _width + 240f)
             {
+                UnstackAbove(i);
                 sb.Active = false;
                 continue;
+            }
+
+            // If stacked on another snowball (Snowman!), stay cleanly seated unless base moves/disappears
+            if (sb.StackedOnIndex >= 0)
+            {
+                int baseIdx = sb.StackedOnIndex;
+                if (baseIdx >= MaxSnowballs || !Snowballs[baseIdx].Active || Snowballs[baseIdx].HeldByMouse ||
+                    MathF.Abs(Snowballs[baseIdx].Vx) > 25f || MathF.Abs(Snowballs[baseIdx].Vy) > 25f)
+                {
+                    sb.StackedOnIndex = -1;
+                }
+                else
+                {
+                    ref readonly var baseBall = ref Snowballs[baseIdx];
+                    float targetY = baseBall.Y - (baseBall.Radius + sb.Radius) * 0.84f;
+                    sb.Y = targetY;
+                    // Gently center slightly for stable snowman look without teleporting
+                    sb.X = sb.X * 0.94f + baseBall.X * 0.06f;
+                    sb.Vx = 0f;
+                    sb.Vy = 0f;
+                    continue;
+                }
             }
 
             sb.Vy += 720f * dt; // Gravity
@@ -818,7 +947,7 @@ public sealed class SnowPhysics
                 }
                 else
                 {
-                    ChipSnowballOnEdge(ref sb, normalX: 1f, normalY: 0f);
+                    ChipSnowballOnEdge(ref sb, normalX: 1f, normalY: 0f, noLimit);
                     sb.Vx = -sb.Vx * 0.52f;
                 }
             }
@@ -832,7 +961,7 @@ public sealed class SnowPhysics
                 }
                 else
                 {
-                    ChipSnowballOnEdge(ref sb, normalX: -1f, normalY: 0f);
+                    ChipSnowballOnEdge(ref sb, normalX: -1f, normalY: 0f, noLimit);
                     sb.Vx = -sb.Vx * 0.52f;
                 }
             }
@@ -847,10 +976,53 @@ public sealed class SnowPhysics
                 }
                 else
                 {
-                    ChipSnowballOnEdge(ref sb, normalX: 0f, normalY: 1f);
+                    ChipSnowballOnEdge(ref sb, normalX: 0f, normalY: 1f, noLimit);
                     sb.Vy = -sb.Vy * 0.45f;
                 }
             }
+
+            // SNOWMAN STACKING: Check if this snowball lands gently on top of another resting snowball!
+            bool landedOnBall = false;
+            if (sb.Vy >= 0f)
+            {
+                for (int j = 0; j < MaxSnowballs; j++)
+                {
+                    if (j == i) continue;
+                    ref var other = ref Snowballs[j];
+                    if (!other.Active || other.HeldByMouse) continue;
+
+                    float dx = sb.X - other.X;
+                    float stackDistY = (other.Radius + sb.Radius) * 0.84f;
+                    float targetY = other.Y - stackDistY;
+
+                    // Horizontally aligned above the other snowball and touching its top
+                    if (MathF.Abs(dx) <= other.Radius * 0.82f &&
+                        prevY <= targetY + 24f &&
+                        sb.Y >= targetY &&
+                        sb.Y < other.Y)
+                    {
+                        if (sb.Vy > 320f)
+                        {
+                            // Hard smash knocks the snowman apart!
+                            other.Vx += sb.Vx * 0.35f + (dx >= 0 ? -90f : 90f);
+                            other.StackedOnIndex = -1;
+                            UnstackAbove(j);
+                            ShatterSnowballAgainstEdge(ref sb, normalX: 0f, normalY: -1f);
+                        }
+                        else
+                        {
+                            // Gentle placement -> stacks cleanly into a Snowman!
+                            sb.Y = targetY;
+                            sb.Vx = 0f;
+                            sb.Vy = 0f;
+                            sb.StackedOnIndex = j;
+                        }
+                        landedOnBall = true;
+                        break;
+                    }
+                }
+            }
+            if (landedOnBall) continue;
 
             foreach (var surf in Surfaces.Values)
             {
@@ -859,21 +1031,18 @@ public sealed class SnowPhysics
                 if (cell < 0 || cell >= surf.CellCount || !surf.VisibleMask[cell]) continue;
 
                 float groundY = surf.Y - surf.Heights[cell] * 0.45f - sb.Radius * 0.85f;
-                if (prevY <= groundY + 22f && sb.Y >= groundY && sb.Vy > 0f)
+                if (prevY <= groundY + 24f && sb.Y >= groundY && sb.Vy > 0f)
                 {
                     float impactSpeed = sb.Vy;
                     sb.Y = groundY;
 
-                    if (impactSpeed > 220f)
+                    if (impactSpeed > 260f)
                     {
-                        // FULL MASS-CONSERVING SPLAT! Releases 100% of sb.Mass back into the world!
                         float directMass = sb.Mass * 0.55f;
                         float burstTotalMass = sb.Mass * 0.45f;
 
-                        // 1) Deposit 55% directly as a plush snow pile at the impact zone
                         surf.DepositWide(sb.X, directMass, sb.Radius * 1.45f, maxPile);
 
-                        // 2) Burst remaining 45% as heavy snow chunks whose Mass sums to burstTotalMass
                         int chunks = Math.Clamp((int)(sb.Radius * 0.85f), 10, 48);
                         float massPerChunk = burstTotalMass / chunks;
                         for (int k = 0; k < chunks; k++)
@@ -889,11 +1058,11 @@ public sealed class SnowPhysics
                                 visSize,
                                 massPerChunk);
                         }
+                        UnstackAbove(i);
                         sb.Active = false;
                     }
                     else
                     {
-                        // Gentle bounce / roll along the surface
                         sb.Vy = -impactSpeed * 0.26f;
                         if (MathF.Abs(sb.Vy) < 28f) sb.Vy = 0f;
                         sb.Vx *= MathF.Pow(0.24f, dt);
@@ -904,7 +1073,7 @@ public sealed class SnowPhysics
                             if (scooped > 0.05f)
                             {
                                 sb.Mass += scooped;
-                                sb.Radius = MassToSnowballRadius(sb.Mass);
+                                sb.Radius = MassToSnowballRadius(sb.Mass, noLimit);
                             }
                         }
                         else if (MathF.Abs(sb.Vx) < 10f && sb.Vy == 0f)
@@ -912,14 +1081,23 @@ public sealed class SnowPhysics
                             if (settings.AutoDespawn)
                             {
                                 sb.Mass -= (float)settings.DespawnRate * 3.0f * dt;
-                                if (sb.Mass <= 0.5f) sb.Active = false;
-                                else sb.Radius = MassToSnowballRadius(sb.Mass);
+                                if (sb.Mass <= 0.5f) { UnstackAbove(i); sb.Active = false; }
+                                else sb.Radius = MassToSnowballRadius(sb.Mass, noLimit);
                             }
                         }
                     }
                     break;
                 }
             }
+        }
+    }
+
+    private void UnstackAbove(int baseIdx)
+    {
+        for (int k = 0; k < MaxSnowballs; k++)
+        {
+            if (Snowballs[k].Active && Snowballs[k].StackedOnIndex == baseIdx)
+                Snowballs[k].StackedOnIndex = -1;
         }
     }
 
@@ -947,13 +1125,13 @@ public sealed class SnowPhysics
         sb.Active = false;
     }
 
-    private void ChipSnowballOnEdge(ref Snowball sb, float normalX, float normalY)
+    private void ChipSnowballOnEdge(ref Snowball sb, float normalX, float normalY, bool noLimit)
     {
         float chipTotal = sb.Mass * 0.14f;
         if (chipTotal < 0.4f) return;
 
         sb.Mass = MathF.Max(0.5f, sb.Mass - chipTotal);
-        sb.Radius = MassToSnowballRadius(sb.Mass);
+        sb.Radius = MassToSnowballRadius(sb.Mass, noLimit);
 
         int chunks = Math.Clamp((int)(sb.Radius * 0.25f), 3, 10);
         float massPerChunk = chipTotal / chunks;

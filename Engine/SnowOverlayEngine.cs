@@ -184,11 +184,12 @@ public sealed class SnowOverlayEngine : IDisposable
                     _physics.ClearAllSnow();
                 }
 
-                // Poll cursor position & left button state cleanly (zero hooks, zero input lag!)
-                if (cfg.InteractiveSnowballs && Win32.GetCursorPos(out var pt))
+                // Poll cursor position, left mouse button, and Right-Shift shovel key (zero hooks, zero lag!)
+                if (Win32.GetCursorPos(out var pt))
                 {
-                    bool lmbDown = (Win32.GetAsyncKeyState(Win32.VK_LBUTTON) & 0x8000) != 0;
-                    _physics.OnMouseEvent(lmbDown, pt.X - _virtX, pt.Y - _virtY);
+                    bool lmbDown = cfg.InteractiveSnowballs && (Win32.GetAsyncKeyState(Win32.VK_LBUTTON) & 0x8000) != 0;
+                    bool rShiftDown = (Win32.GetAsyncKeyState(Win32.VK_RSHIFT) & 0x8000) != 0;
+                    _physics.OnMouseEvent(lmbDown, rShiftDown, pt.X - _virtX, pt.Y - _virtY);
                 }
 
                 _physics.Step(dt, cfg);
@@ -422,6 +423,24 @@ public sealed class SnowOverlayEngine : IDisposable
                     Vortice.Direct2D1.BitmapInterpolationMode.Linear,
                     src);
             }
+        }
+
+        // 5. Render Right-Shift Snow Shovel right at cursor when active
+        if (phys.ShovelActive)
+        {
+            const float shovelSize = 72f;
+            var shSrc = new Rect(0, 0, 128, 128);
+            // Offset so the blade scraping edge aligns right with the mouse cursor tip!
+            float drawX = phys.ShovelX - 18f;
+            float drawY = phys.ShovelY - 52f;
+            ctx.Transform = Matrix3x2.CreateRotation(phys.ShovelTilt, new Vector2(phys.ShovelX, phys.ShovelY));
+            ctx.DrawBitmap(
+                atlas.ShovelBitmap,
+                new Rect(drawX, drawY, shovelSize, shovelSize),
+                0.98f,
+                Vortice.Direct2D1.BitmapInterpolationMode.Linear,
+                shSrc);
+            ctx.Transform = Matrix3x2.Identity;
         }
 
         ctx.EndDraw();

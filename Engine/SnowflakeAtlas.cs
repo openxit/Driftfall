@@ -18,11 +18,13 @@ public sealed class SnowflakeAtlas : IDisposable
 
     public ID2D1Bitmap1 FlakeAtlas { get; }
     public ID2D1Bitmap1 SnowballBitmap { get; }
+    public ID2D1Bitmap1 ShovelBitmap { get; }
 
     public SnowflakeAtlas(ID2D1DeviceContext ctx)
     {
         FlakeAtlas = CreateFlakeAtlas(ctx);
         SnowballBitmap = CreateSnowballBitmap(ctx);
+        ShovelBitmap = CreateShovelBitmap(ctx);
     }
 
     public Rect GetSourceRect(int spriteIndex)
@@ -345,9 +347,66 @@ public sealed class SnowflakeAtlas : IDisposable
         return bmp;
     }
 
+    private static ID2D1Bitmap1 CreateShovelBitmap(ID2D1DeviceContext ctx)
+    {
+        var props = new BitmapProperties1(
+            new PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
+            96f, 96f,
+            BitmapOptions.Target);
+
+        const int sz = 128;
+        var bmp = ctx.CreateBitmap(new SizeI(sz, sz), props);
+        var prevTarget = ctx.Target;
+        ctx.Target = bmp;
+
+        ctx.BeginDraw();
+        ctx.Clear(new Color4(0, 0, 0, 0));
+
+        // Subtle drop shadow
+        using var shadowBrush = ctx.CreateSolidColorBrush(new Color4(0.05f, 0.08f, 0.14f, 0.36f));
+        // Warm matte wood handle
+        using var woodDark = ctx.CreateSolidColorBrush(new Color4(0.54f, 0.36f, 0.21f, 1.0f));
+        using var woodLight = ctx.CreateSolidColorBrush(new Color4(0.72f, 0.52f, 0.34f, 1.0f));
+        // Dark grip D-handle
+        using var gripBrush = ctx.CreateSolidColorBrush(new Color4(0.18f, 0.21f, 0.27f, 1.0f));
+        // Brushed ice-steel snow shovel blade
+        using var bladeBody = ctx.CreateSolidColorBrush(new Color4(0.26f, 0.34f, 0.44f, 0.98f));
+        using var bladeHighlight = ctx.CreateSolidColorBrush(new Color4(0.68f, 0.80f, 0.92f, 0.92f));
+        using var bladeEdge = ctx.CreateSolidColorBrush(new Color4(0.92f, 0.97f, 1.0f, 0.96f));
+
+        // Shovel oriented diagonally: blade at bottom-left (cursor hotspot near blade), handle going up-right
+        // 1. Wooden shaft
+        ctx.DrawLine(new Vector2(46, 82), new Vector2(96, 32), shadowBrush, 10f);
+        ctx.DrawLine(new Vector2(45, 80), new Vector2(95, 30), woodDark, 7.5f);
+        ctx.DrawLine(new Vector2(44, 79), new Vector2(94, 29), woodLight, 2.5f);
+
+        // 2. D-Grip at top-right
+        ctx.DrawRoundedRectangle(
+            new RoundedRectangle(new System.Drawing.RectangleF(91, 14, 22, 16), 5f, 5f),
+            gripBrush, 4.2f);
+
+        // 3. Curved snow-shovel scoop blade at bottom-left
+        ctx.Transform = Matrix3x2.CreateRotation(-0.785f, new Vector2(38, 88));
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(14, 72, 48, 36), 6f, 6f), shadowBrush);
+        ctx.FillRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(13, 70, 48, 36), 6f, 6f), bladeBody);
+        // Metallic ribs on blade
+        ctx.DrawLine(new Vector2(26, 74), new Vector2(26, 102), bladeHighlight, 1.8f);
+        ctx.DrawLine(new Vector2(37, 74), new Vector2(37, 102), bladeHighlight, 1.8f);
+        ctx.DrawLine(new Vector2(48, 74), new Vector2(48, 102), bladeHighlight, 1.8f);
+        // Crisp bright steel scraping lip at front edge
+        ctx.DrawLine(new Vector2(15, 105), new Vector2(59, 105), bladeEdge, 3.2f);
+        ctx.DrawRoundedRectangle(new RoundedRectangle(new System.Drawing.RectangleF(13, 70, 48, 36), 6f, 6f), bladeHighlight, 1.5f);
+        ctx.Transform = Matrix3x2.Identity;
+
+        ctx.EndDraw();
+        ctx.Target = prevTarget;
+        return bmp;
+    }
+
     public void Dispose()
     {
         FlakeAtlas.Dispose();
         SnowballBitmap.Dispose();
+        ShovelBitmap.Dispose();
     }
 }
