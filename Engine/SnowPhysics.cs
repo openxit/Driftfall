@@ -222,11 +222,27 @@ public sealed class SnowPhysics
     private float _mouseVelY;
     private int _heldSnowballIdx = -1;
 
-    // Public render state for the Right-Shift snow shovel cursor
+    // Public render & hit-test state
     public bool ShovelActive => _shovelDown;
     public float ShovelX => _mouseX;
     public float ShovelY => _mouseY;
     public float ShovelTilt { get; private set; }
+    public bool IsHoldingSnowball => _heldSnowballIdx >= 0 && Snowballs[_heldSnowballIdx].Active && Snowballs[_heldSnowballIdx].HeldByMouse;
+
+    public bool IsPointOverSnowball(float localX, float localY)
+    {
+        for (int i = 0; i < MaxSnowballs; i++)
+        {
+            ref readonly var sb = ref Snowballs[i];
+            if (!sb.Active) continue;
+            float dx = sb.X - localX;
+            float dy = sb.Y - localY;
+            float hitR = sb.Radius + 6f;
+            if (dx * dx + dy * dy <= hitR * hitR)
+                return true;
+        }
+        return false;
+    }
 
     public SnowPhysics(float width, float height)
     {

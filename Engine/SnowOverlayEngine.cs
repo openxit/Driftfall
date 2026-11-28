@@ -32,6 +32,8 @@ public sealed class SnowOverlayEngine : IDisposable
     private Win32.WndProc? _wndProcDelegate;
 
     private nint _hwnd;
+    private nint _handCursor;
+    private volatile bool _isClickThrough = true;
     private int _virtX;
     private int _virtY;
     private int _virtW;
@@ -152,6 +154,7 @@ public sealed class SnowOverlayEngine : IDisposable
                         if (!hiddenForFullscreen)
                         {
                             hiddenForFullscreen = true;
+                            SetClickThrough(true);
                             ClearCanvas();
                             _swapChain!.Present(0, PresentFlags.None);
                         }
@@ -187,9 +190,17 @@ public sealed class SnowOverlayEngine : IDisposable
                 // Poll cursor position, left mouse button, and Right-Shift shovel key (zero hooks, zero lag!)
                 if (Win32.GetCursorPos(out var pt))
                 {
+                    float lx = pt.X - _virtX;
+                    float ly = pt.Y - _virtY;
                     bool lmbDown = cfg.InteractiveSnowballs && (Win32.GetAsyncKeyState(Win32.VK_LBUTTON) & 0x8000) != 0;
                     bool rShiftDown = (Win32.GetAsyncKeyState(Win32.VK_RSHIFT) & 0x8000) != 0;
-                    _physics.OnMouseEvent(lmbDown, rShiftDown, pt.X - _virtX, pt.Y - _virtY);
+                    _physics.OnMouseEvent(lmbDown, rShiftDown, lx, ly);
+
+                    // Dynamically disable click-through ONLY while hovering or holding a snowball
+                    // so clicking/dragging a snowball never clicks through to windows/icons behind it!
+                    bool captureSnowball = cfg.InteractiveSnowballs && !rShiftDown &&
+                        (_physics.IsHoldingSnowball || _physics.IsPointOverSnowball(lx, ly));
+                    SetClickThrough(!captureSnowball);
                 }
 
                 _physics.Step(dt, cfg);
@@ -227,6 +238,7 @@ public sealed class SnowOverlayEngine : IDisposable
         _virtH = Math.Max(480, Win32.GetSystemMetrics(Win32.SM_CYVIRTUALSCREEN));
 
         _wndProcDelegate = OverlayWndProc;
+        _handCursor = Win32.LoadCursor(0, Win32.IDC_HAND);
         nint hInst = Win32.GetModuleHandle(null);
 
         var wc = new Win32.WNDCLASSEX
@@ -260,12 +272,29 @@ public sealed class SnowOverlayEngine : IDisposable
             throw new InvalidOperationException("Failed to create Driftfall overlay window.");
     }
 
+    private void SetClickThrough(bool clickThrough)
+    {
+        if (_isClickThrough == clickThrough || _hwnd == 0) return;
+        _isClickThrough = clickThrough;
+
+        nint style = Win32.GetWindowLongPtr(_hwnd, Win32.GWL_EXSTYLE);
+        nint newStyle = clickThrough
+            ? (style | Win32.WS_EX_TRANSPARENT)
+            : (style & ~Win32.WS_EX_TRANSPARENT);
+        Win32.SetWindowLongPtr(_hwnd, Win32.GWL_EXSTYLE, newStyle);
+    }
+
     private nint OverlayWndProc(nint hWnd, uint msg, nint wParam, nint lParam)
     {
         if (msg == Win32.WM_NCHITTEST)
-            return Win32.HTTRANSPARENT;
+            return _isClickThrough ? Win32.HTTRANSPARENT : Win32.HTCLIENT;
         if (msg == Win32.WM_MOUSEACTIVATE)
             return Win32.MA_NOACTIVATE;
+        if (msg == Win32.WM_SETCURSOR && !_isClickThrough && _handCursor != 0)
+        {
+            Win32.SetCursor(_handCursor);
+            return 1;
+        }
         return Win32.DefWindowProc(hWnd, msg, wParam, lParam);
     }
 

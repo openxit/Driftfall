@@ -42,12 +42,15 @@ internal static class Win32
     public const int WM_DISPLAYCHANGE = 0x007E;
     public const int WM_NCHITTEST = 0x0084;
     public const int WM_MOUSEACTIVATE = 0x0021;
+    public const int WM_SETCURSOR = 0x0020;
 
     public const nint HTTRANSPARENT = -1;
+    public const nint HTCLIENT = 1;
     public const nint MA_NOACTIVATE = 3;
     public const int VK_LBUTTON = 0x01;
     public const int VK_RSHIFT = 0xA1;
     public const nint IDC_ARROW = 32512;
+    public const nint IDC_HAND = 32649;
 
     public const uint PM_REMOVE = 0x0001;
 
@@ -197,6 +200,12 @@ internal static class Win32
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     public static extern nint GetWindowLongPtr(nint hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    public static extern nint SetWindowLongPtr(nint hWnd, int nIndex, nint dwNewLong);
+
+    [DllImport("user32.dll")]
+    public static extern nint SetCursor(nint hCursor);
 
     [DllImport("user32.dll")]
     public static extern nint SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, nint hMod, uint dwThreadId);
