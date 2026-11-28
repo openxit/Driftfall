@@ -44,7 +44,7 @@
                     CornerRadius="6" Padding="10,5" VerticalAlignment="Center">
                 <StackPanel HorizontalAlignment="Center">
                     <TextBlock Text="ACTIVE" FontSize="9" FontWeight="SemiBold" Foreground="#7A948C" HorizontalAlignment="Center"/>
-                    <TextBlock x:Name="ActiveCountText" Text="0 / 6" FontSize="14" FontWeight="SemiBold"
+                    <TextBlock x:Name="ActiveCountText" Text="0 / 3" FontSize="14" FontWeight="SemiBold"
                                Foreground="#EBC878" HorizontalAlignment="Center"/>
                 </StackPanel>
             </Border>
@@ -108,7 +108,7 @@
 
         <!-- Info Strip -->
         <TextBlock Grid.Row="3" TextWrapping="Wrap" FontSize="11" Foreground="#839690" VerticalAlignment="Center"
-                   Text="Robots patrol back and forth along your taskbar, vacuuming snowdrifts and launching collected snow out past the screen edges."/>
+                   Text="Robots patrol your taskbar or any window top edge you drop them on — grab a robot with left click to move it!"/>
 
         <!-- Footer shortcut hint -->
         <TextBlock Grid.Row="4" Text="Press Right Ctrl anytime to toggle this panel."

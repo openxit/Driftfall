@@ -225,15 +225,15 @@ public sealed class SnowOverlayEngine : IDisposable
                 {
                     float lx = pt.X - _virtX;
                     float ly = pt.Y - _virtY;
-                    bool lmbDown = cfg.InteractiveSnowballs && (Win32.GetAsyncKeyState(Win32.VK_LBUTTON) & 0x8000) != 0;
+                    bool lmbDown = (Win32.GetAsyncKeyState(Win32.VK_LBUTTON) & 0x8000) != 0;
                     bool rShiftDown = (Win32.GetAsyncKeyState(Win32.VK_RSHIFT) & 0x8000) != 0;
                     _physics.OnMouseEvent(lmbDown, rShiftDown, lx, ly);
 
-                    // Dynamically disable click-through ONLY while hovering or holding a snowball
-                    // so clicking/dragging a snowball never clicks through to windows/icons behind it!
-                    bool captureSnowball = cfg.InteractiveSnowballs && !rShiftDown &&
-                        (_physics.IsHoldingSnowball || _physics.IsPointOverSnowball(lx, ly));
-                    SetClickThrough(!captureSnowball);
+                    // Dynamically disable click-through ONLY while hovering or dragging a snowball or robot!
+                    bool captureInteractive = !rShiftDown && (
+                        _physics.IsHoldingRobot || _physics.IsPointOverRobot(lx, ly) ||
+                        (cfg.InteractiveSnowballs && (_physics.IsHoldingSnowball || _physics.IsPointOverSnowball(lx, ly))));
+                    SetClickThrough(!captureInteractive);
                 }
 
                 _physics.Step(dt, cfg);

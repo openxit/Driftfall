@@ -53,11 +53,14 @@ public struct Snowball
 public struct SnowRobot
 {
     public bool Active;
+    public bool HeldByMouse;
+    public long AssignedSurfaceId; // 0 = airborne/falling, <0 = taskbar/floor, >0 = specific window HWND
     public float X;
     public float Y;
-    public int Dir;           // +1 = driving right, -1 = driving left
-    public float WheelPhase;  // Animates bogie wheels & front snow auger
-    public float HopperMass;  // Snow currently inside the robot's snow tank
+    public float Vy;
+    public int Dir;                // +1 = driving right, -1 = driving left
+    public float WheelPhase;       // Animates bogie wheels & front snow auger
+    public float HopperMass;       // Snow currently inside the robot's snow tank
     public float BlastCooldown;
     public bool IsVacuuming;
 }
@@ -207,7 +210,7 @@ public sealed class SnowPhysics
     public const int MaxFlakePool = 1200;
     public const int MaxLoosePool = 4000;
     public const int MaxSnowballs = 16;
-    public const int MaxRobots = 6;
+    public const int MaxRobots = 3;
 
     public readonly Snowflake[] Flakes = new Snowflake[MaxFlakePool];
     public readonly LooseGrain[] Loose = new LooseGrain[MaxLoosePool];
@@ -248,6 +251,7 @@ public sealed class SnowPhysics
     private float _mouseVelX;
     private float _mouseVelY;
     private int _heldSnowballIdx = -1;
+    private int _heldRobotIdx = -1;
 
     // Public render & hit-test state
     public bool ShovelActive => _shovelDown;
@@ -255,6 +259,28 @@ public sealed class SnowPhysics
     public float ShovelY => _mouseY;
     public float ShovelTilt { get; private set; }
     public bool IsHoldingSnowball => _heldSnowballIdx >= 0 && Snowballs[_heldSnowballIdx].Active && Snowballs[_heldSnowballIdx].HeldByMouse;
+    public bool IsHoldingRobot => _heldRobotIdx >= 0 && Robots[_heldRobotIdx].Active && Robots[_heldRobotIdx].HeldByMouse;
+
+    public bool IsPointOverRobot(float localX, float localY)
+    {
+        return FindRobotAt(localX, localY) >= 0;
+    }
+
+    private int FindRobotAt(float localX, float localY)
+    {
+        for (int i = 0; i < MaxRobots; i++)
+        {
+            ref readonly var r = ref Robots[i];
+            if (!r.Active) continue;
+            // Robot visual bounds: 96x60 anchored bottom-center at (r.X, r.Y)
+            if (localX >= r.X - 50f && localX <= r.X + 50f &&
+                localY >= r.Y - 62f && localY <= r.Y + 8f)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
 
     public bool IsPointOverSnowball(float localX, float localY)
     {
@@ -303,6 +329,7 @@ public sealed class SnowPhysics
         // Find primary taskbar/floor surface to spawn on
         float spawnY = _height - 40f;
         float minX = 80f, maxX = MathF.Max(160f, _width - 80f);
+        long floorId = 0;
         foreach (var s in Surfaces.Values)
         {
             if (s.IsTaskbarOrFloor)
@@ -310,6 +337,7 @@ public sealed class SnowPhysics
                 spawnY = s.Y;
                 minX = s.Left + 60f;
                 maxX = s.Right - 60f;
+                floorId = s.SurfaceId;
                 break;
             }
         }
@@ -317,8 +345,11 @@ public sealed class SnowPhysics
         Robots[slot] = new SnowRobot
         {
             Active = true,
+            HeldByMouse = false,
+            AssignedSurfaceId = floorId,
             X = minX + (float)_rng.NextDouble() * MathF.Max(10f, maxX - minX),
             Y = spawnY,
+            Vy = 0f,
             Dir = _rng.Next(2) == 0 ? 1 : -1,
             WheelPhase = 0f,
             HopperMass = 0f,
@@ -334,6 +365,7 @@ public sealed class SnowPhysics
         {
             if (Robots[i].Active)
             {
+                if (_heldRobotIdx == i) _heldRobotIdx = -1;
                 Robots[i].Active = false;
                 return;
             }
@@ -342,6 +374,7 @@ public sealed class SnowPhysics
 
     public void RecallAllRobots()
     {
+        _heldRobotIdx = -1;
         for (int i = 0; i < MaxRobots; i++)
             Robots[i].Active = false;
     }
@@ -825,30 +858,88 @@ public sealed class SnowPhysics
             ref var r = ref Robots[i];
             if (!r.Active) continue;
 
-            // Find the taskbar/floor surface directly under this robot
-            SnowSurface? activeFloor = null;
-            foreach (var s in Surfaces.Values)
+            // If currently dragged by the user, follow cursor smoothly!
+            if (r.HeldByMouse)
             {
-                if (s.IsTaskbarOrFloor && r.X >= s.Left - 20f && r.X <= s.Right + 20f)
+                r.X = r.X * 0.2f + _mouseX * 0.8f;
+                r.Y = r.Y * 0.2f + (_mouseY + 26f) * 0.8f;
+                r.Vy = 0f;
+                r.IsVacuuming = false;
+                continue;
+            }
+
+            // Look up the robot's assigned surface (window or taskbar)
+            SnowSurface? assigned = null;
+            if (r.AssignedSurfaceId != 0 && Surfaces.TryGetValue(r.AssignedSurfaceId, out var found))
+            {
+                assigned = found;
+            }
+            else if (r.AssignedSurfaceId < 0 && hasFloor)
+            {
+                // Taskbar robot across multi-monitor: pick whichever taskbar is under X
+                foreach (var s in Surfaces.Values)
                 {
-                    activeFloor = s;
-                    break;
+                    if (s.IsTaskbarOrFloor && r.X >= s.Left - 24f && r.X <= s.Right + 24f)
+                    {
+                        assigned = s;
+                        r.AssignedSurfaceId = s.SurfaceId;
+                        break;
+                    }
                 }
             }
 
-            if (activeFloor is not null)
-                r.Y = activeFloor.Y;
-            else
-                r.Y = _height - 40f;
+            // If airborne (dropped by user OR its window was closed/minimized!), fall with gravity until landing on a window or taskbar!
+            if (assigned is null)
+            {
+                r.AssignedSurfaceId = 0;
+                r.IsVacuuming = false;
+                r.Vy += 680f * dt;
+                float prevY = r.Y;
+                r.Y += r.Vy * dt;
+
+                // Check landing on ANY visible window top edge or taskbar beneath the robot
+                foreach (var surf in Surfaces.Values)
+                {
+                    if (r.X < surf.Left + 20f || r.X > surf.Right - 20f) continue;
+                    int cell = Math.Clamp((int)((r.X - surf.Left) / SnowSurface.CellSize), 0, surf.CellCount - 1);
+                    if (!surf.VisibleMask[cell]) continue;
+
+                    if (prevY <= surf.Y + 14f && r.Y >= surf.Y)
+                    {
+                        r.Y = surf.Y;
+                        r.Vy = 0f;
+                        r.AssignedSurfaceId = surf.SurfaceId;
+                        assigned = surf;
+                        break;
+                    }
+                }
+
+                // Safety floor if no taskbar surface is enabled
+                if (assigned is null && r.Y > _height)
+                {
+                    r.Y = _height;
+                    r.Vy = 0f;
+                }
+                continue;
+            }
+
+            // Seated on assigned surface (window OR taskbar!): ride along if window moves
+            if (!assigned.IsTaskbarOrFloor)
+            {
+                float winDx = assigned.Left - assigned.PrevLeft;
+                if (MathF.Abs(winDx) > 0.01f && MathF.Abs(winDx) < 300f)
+                    r.X += winDx;
+            }
+            r.Y = assigned.Y;
 
             // Vacuum snow directly in front of the intake auger!
             r.IsVacuuming = false;
             float intakeX = r.X + r.Dir * 36f;
-            float snowAhead = activeFloor is not null ? activeFloor.SampleHeight(intakeX) : 0f;
+            float snowAhead = assigned.SampleHeight(intakeX);
 
-            if (activeFloor is not null && activeFloor.HasSnow)
+            if (assigned.HasSnow)
             {
-                float scooped = activeFloor.Scoop(intakeX, 24f);
+                float scooped = assigned.Scoop(intakeX, 24f);
                 if (scooped > 0.08f)
                 {
                     r.HopperMass = MathF.Min(120f, r.HopperMass + scooped);
@@ -856,14 +947,18 @@ public sealed class SnowPhysics
                 }
             }
 
-            // Slow down slightly while plowing deep drifts, cruise smoothly on clear taskbar
+            // Patrol back and forth along this window's top edge OR across the taskbar!
             float baseSpeed = (snowAhead > 12f ? 62f : 94f) * speedMult;
             r.X += r.Dir * baseSpeed * dt;
             r.WheelPhase += baseSpeed * dt * 0.18f;
 
-            // Reverse smoothly at desktop outer edges
-            float leftBound = floorMinX + 54f;
-            float rightBound = MathF.Max(leftBound + 40f, floorMaxX - 54f);
+            float leftBound = assigned.IsTaskbarOrFloor
+                ? floorMinX + 54f
+                : assigned.Left + 46f;
+            float rightBound = assigned.IsTaskbarOrFloor
+                ? MathF.Max(leftBound + 40f, floorMaxX - 54f)
+                : MathF.Max(leftBound + 10f, assigned.Right - 46f);
+
             if (r.X <= leftBound)
             {
                 r.X = leftBound;
@@ -883,17 +978,14 @@ public sealed class SnowPhysics
                 float blastMass = MathF.Min(r.HopperMass, 11f);
                 r.HopperMass -= blastMass;
 
-                // Aim toward the nearest outer monitor edge so snow arcs cleanly out of the screen!
                 float distLeft = r.X;
                 float distRight = _width - r.X;
                 float targetDir = distLeft < distRight ? -1f : 1f;
                 float distEdge = MathF.Min(distLeft, distRight);
 
-                // Compute strong ballistic velocity so snow reaches past the monitor edge and exits screen
                 float launchVx = targetDir * Math.Clamp(340f + distEdge * 0.92f, 360f, 1350f);
                 float launchVy = -Math.Clamp(340f + distEdge * 0.36f, 340f, 760f);
 
-                // Cannon nozzle world position (top-rear of robot)
                 float nozzleX = r.X - r.Dir * 18f;
                 float nozzleY = r.Y - 48f;
 
@@ -935,6 +1027,11 @@ public sealed class SnowPhysics
             {
                 Snowballs[_heldSnowballIdx].HeldByMouse = false;
                 _heldSnowballIdx = -1;
+            }
+            if (_heldRobotIdx >= 0)
+            {
+                Robots[_heldRobotIdx].HeldByMouse = false;
+                _heldRobotIdx = -1;
             }
 
             // Smooth natural shovel tilt based on horizontal flick velocity
@@ -1002,49 +1099,73 @@ public sealed class SnowPhysics
 
             _mouseWasDown = _mouseDown;
         }
-        else if (settings.InteractiveSnowballs)
+        else if (settings.InteractiveSnowballs || ActiveRobotCount > 0)
         {
             if (_mouseDown && !_mouseWasDown)
             {
-                // 1. First check if user clicked an existing intact snowball on the ground to pick it back up!
-                int pickedIdx = FindSnowballAt(_mouseX, _mouseY);
-                if (pickedIdx >= 0)
+                // 0. Check if user grabbed a Snow-Vac Robot to pick it up and place it on any window edge!
+                int robotIdx = FindRobotAt(_mouseX, _mouseY);
+                if (robotIdx >= 0)
                 {
-                    _heldSnowballIdx = pickedIdx;
-                    ref var existing = ref Snowballs[pickedIdx];
-                    existing.HeldByMouse = true;
-                    existing.StackedOnIndex = -1;
-                    existing.Vx = 0f;
-                    existing.Vy = 0f;
-                    existing.Life = 60f;
-                    UnstackAbove(pickedIdx);
+                    _heldRobotIdx = robotIdx;
+                    ref var rob = ref Robots[robotIdx];
+                    rob.HeldByMouse = true;
+                    rob.AssignedSurfaceId = 0;
+                    rob.Vy = 0f;
                 }
-                else if (IsNearAccumulatedSnow(_mouseX, _mouseY, out var surf))
+                else if (settings.InteractiveSnowballs)
                 {
-                    // 2. Otherwise start rolling a brand-new snowball from accumulated snow
-                    float initialScoop = surf.Scoop(_mouseX, 14f);
-                    if (initialScoop > 0.2f)
+                    // 1. Check if user clicked an existing intact snowball on the ground to pick it back up!
+                    int pickedIdx = FindSnowballAt(_mouseX, _mouseY);
+                    if (pickedIdx >= 0)
                     {
-                        _heldSnowballIdx = AllocateSnowball();
-                        if (_heldSnowballIdx >= 0)
+                        _heldSnowballIdx = pickedIdx;
+                        ref var existing = ref Snowballs[pickedIdx];
+                        existing.HeldByMouse = true;
+                        existing.StackedOnIndex = -1;
+                        existing.Vx = 0f;
+                        existing.Vy = 0f;
+                        existing.Life = 60f;
+                        UnstackAbove(pickedIdx);
+                    }
+                    else if (IsNearAccumulatedSnow(_mouseX, _mouseY, out var surf))
+                    {
+                        // 2. Otherwise start rolling a brand-new snowball from accumulated snow
+                        float initialScoop = surf.Scoop(_mouseX, 14f);
+                        if (initialScoop > 0.2f)
                         {
-                            float startMass = initialScoop;
-                            float startR = MassToSnowballRadius(startMass, noLimit);
-                            Snowballs[_heldSnowballIdx] = new Snowball
+                            _heldSnowballIdx = AllocateSnowball();
+                            if (_heldSnowballIdx >= 0)
                             {
-                                Active = true,
-                                HeldByMouse = true,
-                                StackedOnIndex = -1,
-                                X = _mouseX,
-                                Y = MathF.Min(_mouseY, surf.Y - startR * 0.8f),
-                                Mass = startMass,
-                                Radius = startR,
-                                Angle = 0f,
-                                Life = 60f
-                            };
+                                float startMass = initialScoop;
+                                float startR = MassToSnowballRadius(startMass, noLimit);
+                                Snowballs[_heldSnowballIdx] = new Snowball
+                                {
+                                    Active = true,
+                                    HeldByMouse = true,
+                                    StackedOnIndex = -1,
+                                    X = _mouseX,
+                                    Y = MathF.Min(_mouseY, surf.Y - startR * 0.8f),
+                                    Mass = startMass,
+                                    Radius = startR,
+                                    Angle = 0f,
+                                    Life = 60f
+                                };
+                            }
                         }
                     }
                 }
+            }
+            else if (!_mouseDown && _mouseWasDown && _heldRobotIdx >= 0)
+            {
+                // Drop the robot -> it will fall gently onto whichever window or taskbar is below!
+                if (Robots[_heldRobotIdx].Active)
+                {
+                    Robots[_heldRobotIdx].HeldByMouse = false;
+                    Robots[_heldRobotIdx].AssignedSurfaceId = 0;
+                    Robots[_heldRobotIdx].Vy = 40f;
+                }
+                _heldRobotIdx = -1;
             }
             else if (_mouseDown && _heldSnowballIdx >= 0)
             {
