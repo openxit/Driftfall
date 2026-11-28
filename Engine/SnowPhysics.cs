@@ -262,9 +262,17 @@ public sealed class SnowPhysics
 
     public static float MassToSnowballRadius(float mass, bool noLimit = false)
     {
-        // Grows smoothly from 5.5px up to giant snow boulders (160px normal, 280px in No Limit mode!)
+        // Exact 1:1 geometric 2D area conservation: π * R² = mass * CellSize (4 px²)
+        // Snowball grows ONLY by the exact amount of snow scooped!
         float maxR = noLimit ? 280f : 160f;
-        return Math.Clamp(5.5f + MathF.Sqrt(MathF.Max(0f, mass) * 2.5f), 5.5f, maxR);
+        float exactR = MathF.Sqrt(MathF.Max(0f, mass) * (SnowSurface.CellSize / MathF.PI));
+        return Math.Clamp(exactR, 4.5f, maxR);
+    }
+
+    private static float MassToClumpDiameter(float mass)
+    {
+        // Exact 1:1 visual diameter matching the chunk's real 2D snow area
+        return Math.Clamp(2.0f * MathF.Sqrt(MathF.Max(0.2f, mass) * (SnowSurface.CellSize / MathF.PI)), 3.2f, 22f);
     }
 
     public void SyncSurfaces(List<TrackedSurfaceInfo> tracked, float dt)
@@ -628,8 +636,11 @@ public sealed class SnowPhysics
                     float surfaceTop = surf.Y - surf.Heights[cell];
                     if (prevY <= surfaceTop + 14f && g.Y >= surfaceTop)
                     {
-                        // Deposit the EXACT conserved Mass back onto the landing surface!
-                        surf.Deposit(g.X, g.Mass, maxPile);
+                        // Spread larger snow chunks naturally across a broader radius (no ugly narrow vertical spikes!)
+                        if (g.Mass > 6f)
+                            surf.DepositWide(g.X, g.Mass, MathF.Max(14f, g.Size * 1.45f), maxPile);
+                        else
+                            surf.Deposit(g.X, g.Mass, maxPile);
                         g.Active = false;
                         break;
                     }
@@ -640,8 +651,7 @@ public sealed class SnowPhysics
         // 4. Interactive Snowball Rolling & Mass-Conserving Throw/Splat Physics
         UpdateMouseSnowballs(dt, settings, maxPile);
 
-        // 5. Organic angle-of-repose relaxation & optional Auto-Melt / Despawn
-        bool relaxThisFrame = (_frameCounter & 1) == 0;
+        // 5. Smooth angle-of-repose relaxation every frame (prevents tall spiky stripes) & optional Auto-Melt
         float melt = settings.AutoDespawn ? (float)settings.DespawnRate * dt : 0f;
 
         foreach (var surf in Surfaces.Values)
@@ -652,25 +662,22 @@ public sealed class SnowPhysics
             var h = surf.Heights;
             int n = surf.CellCount;
 
-            if (relaxThisFrame)
+            // Natural packed snow slope (2.0px per 4px cell ≈ 27° smooth snowbanks, never vertical spikes)
+            const float maxSlope = 2.0f;
+            for (int c = 0; c < n - 1; c++)
             {
-                // Steeper natural snow angle-of-repose (2.45px per 4px cell ≈ 31° real packed snow slope!)
-                const float maxSlope = 2.45f;
-                for (int c = 0; c < n - 1; c++)
+                float diff = h[c] - h[c + 1];
+                if (diff > maxSlope)
                 {
-                    float diff = h[c] - h[c + 1];
-                    if (diff > maxSlope)
-                    {
-                        float transfer = (diff - maxSlope) * 0.28f;
-                        h[c] -= transfer;
-                        if (surf.VisibleMask[c + 1]) h[c + 1] = MathF.Min(maxPile, h[c + 1] + transfer);
-                    }
-                    else if (diff < -maxSlope)
-                    {
-                        float transfer = (-diff - maxSlope) * 0.28f;
-                        h[c + 1] -= transfer;
-                        if (surf.VisibleMask[c]) h[c] = MathF.Min(maxPile, h[c] + transfer);
-                    }
+                    float transfer = (diff - maxSlope) * 0.36f;
+                    h[c] -= transfer;
+                    if (surf.VisibleMask[c + 1]) h[c + 1] = MathF.Min(maxPile, h[c + 1] + transfer);
+                }
+                else if (diff < -maxSlope)
+                {
+                    float transfer = (-diff - maxSlope) * 0.36f;
+                    h[c + 1] -= transfer;
+                    if (surf.VisibleMask[c]) h[c] = MathF.Min(maxPile, h[c] + transfer);
                 }
             }
 
@@ -1043,19 +1050,19 @@ public sealed class SnowPhysics
 
                         surf.DepositWide(sb.X, directMass, sb.Radius * 1.45f, maxPile);
 
-                        int chunks = Math.Clamp((int)(sb.Radius * 0.85f), 10, 48);
+                        int chunks = Math.Clamp((int)MathF.Ceiling(burstTotalMass / 7.0f), 14, 180);
                         float massPerChunk = burstTotalMass / chunks;
+                        float visSize = MassToClumpDiameter(massPerChunk);
                         for (int k = 0; k < chunks; k++)
                         {
                             float ang = (float)(_rng.NextDouble() * Math.PI);
-                            float spd = (float)(_rng.NextDouble() * (130f + sb.Radius * 2.2f) + 35f);
-                            float visSize = Math.Clamp(3.5f + massPerChunk * 0.8f, 3.5f, 13.0f);
+                            float spd = (float)(_rng.NextDouble() * (140f + sb.Radius * 2.4f) + 35f);
                             SpawnLooseGrain(
-                                sb.X + (float)(_rng.NextDouble() * sb.Radius - sb.Radius * 0.5f),
-                                surf.Y - sb.Radius * 0.35f,
+                                sb.X + (float)(_rng.NextDouble() * sb.Radius * 1.4f - sb.Radius * 0.7f),
+                                surf.Y - (float)(_rng.NextDouble() * sb.Radius * 0.8f),
                                 MathF.Cos(ang) * spd + sb.Vx * 0.25f,
                                 -MathF.Sin(ang) * spd,
-                                visSize,
+                                visSize * (0.85f + (float)_rng.NextDouble() * 0.35f),
                                 massPerChunk);
                         }
                         UnstackAbove(i);
@@ -1103,22 +1110,32 @@ public sealed class SnowPhysics
 
     private void ShatterSnowballAgainstEdge(ref Snowball sb, float normalX, float normalY)
     {
-        int chunks = Math.Clamp((int)(sb.Radius * 0.95f), 12, 54);
+        // Spawn a realistic dense cloud of chunks proportional to the snowball's real Mass (up to 240 chunks!)
+        // so big snowballs visibly burst into lots of real snow and land evenly instead of spiky stripes!
+        int chunks = Math.Clamp((int)MathF.Ceiling(sb.Mass / 7.5f), 16, 240);
         float massPerChunk = sb.Mass / chunks;
+        float baseVisSize = MassToClumpDiameter(massPerChunk);
         float impactSpeed = MathF.Sqrt(sb.Vx * sb.Vx + sb.Vy * sb.Vy);
 
         for (int k = 0; k < chunks; k++)
         {
-            float spread = (float)(_rng.NextDouble() * 1.9 - 0.95);
+            // Scatter chunks throughout the snowball's actual circular volume so it visually disintegrates!
+            float rAng = (float)(_rng.NextDouble() * Math.PI * 2.0);
+            float rDist = MathF.Sqrt((float)_rng.NextDouble()) * sb.Radius * 0.92f;
+            float spawnX = Math.Clamp(sb.X + MathF.Cos(rAng) * rDist, 4f, _width - 4f);
+            float spawnY = Math.Clamp(sb.Y + MathF.Sin(rAng) * rDist, 4f, _height - 4f);
+
+            // Wide inward spray fan so landed snow spreads out naturally across the taskbar/windows
+            float spread = (float)(_rng.NextDouble() * 2.4 - 1.2);
             float baseAng = MathF.Atan2(normalY, normalX) + spread;
-            float spd = (float)(_rng.NextDouble() * Math.Clamp(impactSpeed * 0.42f, 80f, 260f) + 35f);
-            float visSize = Math.Clamp(3.5f + massPerChunk * 0.85f, 3.5f, 13.5f);
+            float spd = (float)(_rng.NextDouble() * Math.Clamp(impactSpeed * 0.55f, 110f, 380f) + 45f);
+            float visSize = baseVisSize * (0.80f + (float)_rng.NextDouble() * 0.45f);
 
             SpawnLooseGrain(
-                sb.X + normalX * sb.Radius * 0.25f + (float)(_rng.NextDouble() * sb.Radius - sb.Radius * 0.5f),
-                sb.Y + normalY * sb.Radius * 0.25f + (float)(_rng.NextDouble() * sb.Radius - sb.Radius * 0.5f),
+                spawnX,
+                spawnY,
                 MathF.Cos(baseAng) * spd,
-                MathF.Sin(baseAng) * spd,
+                MathF.Sin(baseAng) * spd + (float)(_rng.NextDouble() * 60 - 30),
                 visSize,
                 massPerChunk);
         }
