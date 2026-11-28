@@ -16,11 +16,12 @@ public sealed class SnowSettings
     public double Intensity { get; set; } = 1.0;          // 0.15x .. 3.0x
     public double WindStrength { get; set; } = 0.25;      // -1.5 .. 1.5
     public int MaxFlakes { get; set; } = 420;             // 60 .. 1200
-    public double MaxPileHeight { get; set; } = 44.0;     // 12 .. 120 px (Snow Limit)
+    public double MaxPileHeight { get; set; } = 64.0;     // 16 .. 150 px (Snow Limit)
     public TaskbarBehavior TaskbarMode { get; set; } = TaskbarBehavior.AccumulateOnTaskbar;
     public bool LandOnWindows { get; set; } = true;
-    public bool AutoDespawn { get; set; } = true;
-    public double DespawnRate { get; set; } = 0.35;       // 0.05 .. 2.0 px/s gentle melt
+    public bool HideInFullscreenApps { get; set; } = false; // Default OFF as requested
+    public bool AutoDespawn { get; set; } = false;        // Default OFF so rich snowbanks build up
+    public double DespawnRate { get; set; } = 0.12;       // 0.02 .. 1.5 px/s gentle melt
     public bool InteractiveSnowballs { get; set; } = true;
     public bool AutostartWithWindows { get; set; } = false;
     public int TargetFps { get; set; } = 60;              // 30 or 60

@@ -73,6 +73,7 @@ public partial class MainWindow : Window
         MaxPileSlider.Value = _settings.MaxPileHeight;
         TaskbarModeCombo.SelectedIndex = (int)_settings.TaskbarMode;
         LandOnWindowsToggle.IsChecked = _settings.LandOnWindows;
+        HideFullscreenToggle.IsChecked = _settings.HideInFullscreenApps;
         SnowballToggle.IsChecked = _settings.InteractiveSnowballs;
         AutoDespawnToggle.IsChecked = _settings.AutoDespawn;
         MeltRateSlider.Value = _settings.DespawnRate;
@@ -126,6 +127,7 @@ public partial class MainWindow : Window
         _settings.MaxPileHeight = MaxPileSlider.Value;
         _settings.TaskbarMode = (TaskbarBehavior)Math.Clamp(TaskbarModeCombo.SelectedIndex, 0, 2);
         _settings.LandOnWindows = LandOnWindowsToggle.IsChecked == true;
+        _settings.HideInFullscreenApps = HideFullscreenToggle.IsChecked == true;
         _settings.InteractiveSnowballs = SnowballToggle.IsChecked == true;
         _settings.AutoDespawn = AutoDespawnToggle.IsChecked == true;
         _settings.DespawnRate = MeltRateSlider.Value;

@@ -13,6 +13,7 @@ namespace Driftfall.Engine;
 public sealed class SnowflakeAtlas : IDisposable
 {
     public const int SpriteSize = 128;
+    public const int SnowballSpriteSize = 256;
     public const int SpriteCount = 8;
 
     public ID2D1Bitmap1 FlakeAtlas { get; }
@@ -261,45 +262,83 @@ public sealed class SnowflakeAtlas : IDisposable
             96f, 96f,
             BitmapOptions.Target);
 
-        var bmp = ctx.CreateBitmap(new SizeI(SpriteSize, SpriteSize), props);
+        const int sz = SnowballSpriteSize;
+        var bmp = ctx.CreateBitmap(new SizeI(sz, sz), props);
         var prevTarget = ctx.Target;
         ctx.Target = bmp;
 
         ctx.BeginDraw();
         ctx.Clear(new Color4(0, 0, 0, 0));
 
-        float cx = SpriteSize * 0.5f;
-        float cy = SpriteSize * 0.5f;
-        float r = SpriteSize * 0.44f;
+        float cx = sz * 0.5f;
+        float cy = sz * 0.5f;
+        float r = sz * 0.41f;
 
-        // 3D directional spherical shading (bright snowy top-left, soft cool ice-blue shadow bottom-right)
+        // Soft outer snow-fuzz rim (gives organic hand-packed silhouette instead of a hard CG circle)
+        var rng = new Random(4219);
+        using var edgeLight = ctx.CreateSolidColorBrush(new Color4(0.95f, 0.98f, 1.0f, 0.55f));
+        using var edgeShadow = ctx.CreateSolidColorBrush(new Color4(0.70f, 0.81f, 0.92f, 0.45f));
+
+        for (int i = 0; i < 36; i++)
+        {
+            float ang = i * (MathF.PI * 2f / 36f) + (float)(rng.NextDouble() * 0.14 - 0.07);
+            float dist = r * (0.84f + (float)rng.NextDouble() * 0.14f);
+            float pr = 10f + (float)rng.NextDouble() * 11f;
+            float px = cx + MathF.Cos(ang) * dist;
+            float py = cy + MathF.Sin(ang) * dist;
+            // Top-left lumps are sunlit, bottom-right lumps are shaded
+            var brush = (MathF.Cos(ang) + MathF.Sin(ang) < 0.2f) ? edgeLight : edgeShadow;
+            ctx.FillEllipse(new Ellipse(new Vector2(px, py), pr, pr * 0.92f), brush);
+        }
+
+        // Main volumetric packed-snow body with directional top-left lighting
         var stops = new GradientStop[]
         {
             new(0.0f, new Color4(1.0f, 1.0f, 1.0f, 1.0f)),
-            new(0.55f, new Color4(0.94f, 0.97f, 1.0f, 0.99f)),
-            new(0.85f, new Color4(0.76f, 0.86f, 0.96f, 0.97f)),
-            new(0.96f, new Color4(0.66f, 0.78f, 0.91f, 0.85f)),
-            new(1.0f, new Color4(0.66f, 0.78f, 0.91f, 0.0f))
+            new(0.48f, new Color4(0.95f, 0.98f, 1.0f, 0.99f)),
+            new(0.78f, new Color4(0.80f, 0.88f, 0.96f, 0.98f)),
+            new(0.95f, new Color4(0.64f, 0.76f, 0.89f, 0.94f)),
+            new(1.0f, new Color4(0.60f, 0.72f, 0.86f, 0.0f))
         };
 
         using var stopCol = ctx.CreateGradientStopCollection(stops);
         using var sphereBrush = ctx.CreateRadialGradientBrush(
             new RadialGradientBrushProperties(
                 new Vector2(cx, cy),
-                new Vector2(-r * 0.28f, -r * 0.28f),
-                r, r),
+                new Vector2(-r * 0.30f, -r * 0.30f),
+                r * 1.04f, r * 1.04f),
             stopCol);
 
-        ctx.FillEllipse(new Ellipse(new Vector2(cx, cy), r, r), sphereBrush);
+        ctx.FillEllipse(new Ellipse(new Vector2(cx, cy), r * 1.02f, r * 1.02f), sphereBrush);
 
-        // Subtle snowy surface dimples/texture so rotation is visibly tactile as you roll it!
-        using var dimpleShadow = ctx.CreateSolidColorBrush(new Color4(0.72f, 0.84f, 0.95f, 0.32f));
-        using var dimpleLight = ctx.CreateSolidColorBrush(new Color4(1.0f, 1.0f, 1.0f, 0.55f));
+        // Organic packed-snow surface lumps, crevices, and crystalline speckles
+        using var clumpLight = ctx.CreateSolidColorBrush(new Color4(1.0f, 1.0f, 1.0f, 0.42f));
+        using var clumpMid = ctx.CreateSolidColorBrush(new Color4(0.76f, 0.85f, 0.95f, 0.30f));
+        using var clumpDeep = ctx.CreateSolidColorBrush(new Color4(0.58f, 0.71f, 0.86f, 0.24f));
+        using var sparkle = ctx.CreateSolidColorBrush(new Color4(1.0f, 1.0f, 1.0f, 0.82f));
 
-        ctx.FillEllipse(new Ellipse(new Vector2(cx - 14f, cy - 10f), 8f, 5f), dimpleLight);
-        ctx.FillEllipse(new Ellipse(new Vector2(cx + 16f, cy + 8f), 9f, 6f), dimpleShadow);
-        ctx.FillEllipse(new Ellipse(new Vector2(cx - 8f, cy + 20f), 7f, 5f), dimpleShadow);
-        ctx.FillEllipse(new Ellipse(new Vector2(cx + 12f, cy - 18f), 6f, 4f), dimpleLight);
+        for (int i = 0; i < 42; i++)
+        {
+            float ang = (float)(rng.NextDouble() * Math.PI * 2.0);
+            float dist = MathF.Sqrt((float)rng.NextDouble()) * r * 0.78f;
+            float px = cx + MathF.Cos(ang) * dist;
+            float py = cy + MathF.Sin(ang) * dist;
+            float rx = 6f + (float)rng.NextDouble() * 14f;
+            float ry = 5f + (float)rng.NextDouble() * 11f;
+            var b = (i % 3 == 0) ? clumpLight : (i % 3 == 1 ? clumpMid : clumpDeep);
+            ctx.FillEllipse(new Ellipse(new Vector2(px, py), rx, ry), b);
+        }
+
+        // Tiny crisp ice-crystal glints so rotation is super clear and tactile
+        for (int i = 0; i < 24; i++)
+        {
+            float ang = (float)(rng.NextDouble() * Math.PI * 2.0);
+            float dist = MathF.Sqrt((float)rng.NextDouble()) * r * 0.72f;
+            float px = cx + MathF.Cos(ang) * dist;
+            float py = cy + MathF.Sin(ang) * dist;
+            float sr = 1.4f + (float)rng.NextDouble() * 2.2f;
+            ctx.FillEllipse(new Ellipse(new Vector2(px, py), sr, sr), sparkle);
+        }
 
         ctx.EndDraw();
         ctx.Target = prevTarget;

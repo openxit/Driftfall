@@ -28,7 +28,8 @@ public struct LooseGrain
     public float Y;
     public float Vx;
     public float Vy;
-    public float Size;
+    public float Size;       // Visual diameter (scales with Mass)
+    public float Mass;       // Exact conserved snow height-units (deposited 1:1 on landing!)
     public float Alpha;
     public float Life;
 }
@@ -41,7 +42,8 @@ public struct Snowball
     public float Y;
     public float Vx;
     public float Vy;
-    public float Radius;
+    public float Mass;       // Exact conserved snow mass (cell-height units)
+    public float Radius;     // Derived directly from Mass
     public float Angle;
     public float Life;
 }
@@ -57,6 +59,7 @@ public sealed class SnowSurface
     public float Right;
     public float PrevY;
     public float PrevLeft;
+    public float SlipCarryPx;
     public int CellCount;
     public float[] Heights;
     public bool[] VisibleMask;
@@ -101,21 +104,55 @@ public sealed class SnowSurface
         return Heights[idx];
     }
 
-    public void Deposit(float x, float amount, float maxHeight)
+    /// <summary>
+    /// Deposits exact total mass (sum of weights == 1.0) into a smooth organic mound.
+    /// </summary>
+    public void Deposit(float x, float mass, float maxHeight)
     {
+        if (mass <= 0f) return;
         int center = (int)((x - Left) / CellSize);
         if (center < 0 || center >= CellCount) return;
 
-        // Smooth Gaussian kernel across 5 cells so snow forms soft natural mounds
-        const float w0 = 0.40f;
+        // Normalized Gaussian kernel (weights sum to 1.00 -> 100% mass conservation)
+        const float w0 = 0.36f;
         const float w1 = 0.22f;
-        const float w2 = 0.08f;
+        const float w2 = 0.10f;
 
-        AddCell(center, amount * w0, maxHeight);
-        AddCell(center - 1, amount * w1, maxHeight);
-        AddCell(center + 1, amount * w1, maxHeight);
-        AddCell(center - 2, amount * w2, maxHeight);
-        AddCell(center + 2, amount * w2, maxHeight);
+        AddCell(center, mass * w0, maxHeight);
+        AddCell(center - 1, mass * w1, maxHeight);
+        AddCell(center + 1, mass * w1, maxHeight);
+        AddCell(center - 2, mass * w2, maxHeight);
+        AddCell(center + 2, mass * w2, maxHeight);
+        HasSnow = true;
+    }
+
+    /// <summary>
+    /// Spreads a large mass (e.g. from a bursting snowball) across a wider radius with 100% mass conservation.
+    /// </summary>
+    public void DepositWide(float x, float totalMass, float radiusPx, float maxHeight)
+    {
+        if (totalMass <= 0f) return;
+        int center = (int)((x - Left) / CellSize);
+        int span = Math.Clamp((int)(radiusPx / CellSize), 2, 18);
+        int start = Math.Max(0, center - span);
+        int end = Math.Min(CellCount - 1, center + span);
+
+        float weightSum = 0f;
+        for (int i = start; i <= end; i++)
+        {
+            if (!VisibleMask[i]) continue;
+            float t = MathF.Abs(i - center) / (span + 1f);
+            weightSum += MathF.Max(0.05f, 1f - t * t);
+        }
+        if (weightSum <= 0.001f) return;
+
+        for (int i = start; i <= end; i++)
+        {
+            if (!VisibleMask[i]) continue;
+            float t = MathF.Abs(i - center) / (span + 1f);
+            float w = MathF.Max(0.05f, 1f - t * t) / weightSum;
+            AddCell(i, totalMass * w, maxHeight);
+        }
         HasSnow = true;
     }
 
@@ -126,6 +163,9 @@ public sealed class SnowSurface
         Heights[idx] = h > maxHeight ? maxHeight : h;
     }
 
+    /// <summary>
+    /// Scoops snow from the heightmap and returns the exact total mass removed (in cell-height units).
+    /// </summary>
     public float Scoop(float x, float radiusPx)
     {
         int center = (int)((x - Left) / CellSize);
@@ -136,12 +176,12 @@ public sealed class SnowSurface
         float scooped = 0f;
         for (int i = start; i <= end; i++)
         {
-            if (Heights[i] <= 0.1f) continue;
+            if (Heights[i] <= 0.08f) continue;
             float dist = MathF.Abs((Left + i * CellSize) - x);
-            float factor = Math.Clamp(1f - dist / (radiusPx + CellSize), 0.15f, 1f);
-            float take = Heights[i] * MathF.Min(0.88f, factor * 0.92f);
+            float factor = Math.Clamp(1f - dist / (radiusPx + CellSize), 0.18f, 1f);
+            float take = Heights[i] * MathF.Min(0.92f, factor * 0.95f);
             Heights[i] -= take;
-            if (Heights[i] < 0.08f) Heights[i] = 0f;
+            if (Heights[i] < 0.06f) Heights[i] = 0f;
             scooped += take;
         }
         return scooped;
@@ -151,7 +191,7 @@ public sealed class SnowSurface
 public sealed class SnowPhysics
 {
     public const int MaxFlakePool = 1200;
-    public const int MaxLoosePool = 1800;
+    public const int MaxLoosePool = 4000;
     public const int MaxSnowballs = 16;
 
     public readonly Snowflake[] Flakes = new Snowflake[MaxFlakePool];
@@ -168,7 +208,7 @@ public sealed class SnowPhysics
     private float _width;
     private float _height;
 
-    // Mouse snowball state (updated from low-level mouse hook)
+    // Mouse snowball state
     private volatile bool _mouseDown;
     private volatile bool _mouseWasDown;
     private float _mouseX;
@@ -198,12 +238,6 @@ public sealed class SnowPhysics
         _mouseDown = isDown;
     }
 
-    public void OnMouseMove(float localX, float localY)
-    {
-        _mouseX = localX;
-        _mouseY = localY;
-    }
-
     public void ClearAllSnow()
     {
         foreach (var s in Surfaces.Values)
@@ -214,6 +248,12 @@ public sealed class SnowPhysics
         for (int i = 0; i < MaxLoosePool; i++) Loose[i].Active = false;
         for (int i = 0; i < MaxSnowballs; i++) Snowballs[i].Active = false;
         _heldSnowballIdx = -1;
+    }
+
+    public static float MassToSnowballRadius(float mass)
+    {
+        // Visibly grows from tiny 6px starter ball up to massive 68px boulder as you roll up snow!
+        return Math.Clamp(5.5f + MathF.Sqrt(MathF.Max(0f, mass) * 2.35f), 5.5f, 68f);
     }
 
     public void SyncSurfaces(List<TrackedSurfaceInfo> tracked, float dt)
@@ -230,24 +270,42 @@ public sealed class SnowPhysics
             }
             else
             {
-                float dx = info.Left - surf.Left;
-                float dy = info.Y - surf.Y;
+                float oldLeft = surf.Left;
+                float oldY = surf.Y;
+                float dx = info.Left - oldLeft;
+                float dy = info.Y - oldY;
 
-                // If window moved abruptly/fast, shed a fraction of snow as falling loose grains!
-                float speed = MathF.Sqrt(dx * dx + dy * dy);
-                if (!surf.IsTaskbarOrFloor && surf.HasSnow && speed > 18f)
+                // 1. REAL HORIZONTAL INERTIA & EDGE SPILLING when moving a window left/right!
+                // Snow has inertia: it slides backwards relative to the moving window,
+                // and everything overhanging the left/right edge immediately spills off and falls!
+                if (!surf.IsTaskbarOrFloor && surf.HasSnow && MathF.Abs(dx) > 0.5f)
                 {
-                    float shedRatio = Math.Clamp((speed - 16f) / 70f, 0.15f, 0.85f);
-                    ShedSurfaceSnow(surf, shedRatio, dx * 2.5f, dy * 1.5f);
+                    // Faster movement = higher slip ratio (up to 85% slips off!)
+                    float slipRatio = Math.Clamp(0.45f + MathF.Abs(dx) * 0.015f, 0.45f, 0.88f);
+                    surf.SlipCarryPx += dx * slipRatio;
+
+                    int shiftCells = (int)(surf.SlipCarryPx / SnowSurface.CellSize);
+                    if (shiftCells != 0)
+                    {
+                        surf.SlipCarryPx -= shiftCells * SnowSurface.CellSize;
+                        ShiftSnowAndSpillOverhang(surf, oldLeft, oldY, shiftCells, dx);
+                    }
                 }
 
-                surf.PrevLeft = surf.Left;
-                surf.PrevY = surf.Y;
+                // 2. REAL VERTICAL DETACHMENT when pulling a window downward faster than gravity!
+                if (!surf.IsTaskbarOrFloor && surf.HasSnow && dy > 7f)
+                {
+                    float detachRatio = Math.Clamp((dy - 5f) / 28f, 0.25f, 1.0f);
+                    DropSurfaceSnowConserved(surf, oldLeft, oldY, detachRatio, dx * 0.8f, 0f);
+                }
+
+                surf.PrevLeft = oldLeft;
+                surf.PrevY = oldY;
                 surf.Y = info.Y;
                 surf.ResizeIfNeeded(info.Left, info.Right);
             }
 
-            // Update visibility mask for this surface (occluded regions release their snow!)
+            // Update visibility mask (occluded regions spill their exact snow mass)
             Array.Fill(surf.VisibleMask, false);
             for (int s = 0; s < info.VisibleSegments.Count; s++)
             {
@@ -262,17 +320,13 @@ public sealed class SnowPhysics
             {
                 for (int c = 0; c < surf.CellCount; c++)
                 {
-                    if (!surf.VisibleMask[c] && surf.Heights[c] > 0.3f)
+                    if (!surf.VisibleMask[c] && surf.Heights[c] > 0.2f)
                     {
-                        if ((c & 1) == 0)
-                        {
-                            SpawnLooseGrain(
-                                surf.Left + c * SnowSurface.CellSize,
-                                surf.Y - surf.Heights[c] * 0.5f,
-                                (float)(_rng.NextDouble() * 30 - 15),
-                                (float)(_rng.NextDouble() * 20),
-                                Math.Clamp(surf.Heights[c] * 0.45f, 2.2f, 6.5f));
-                        }
+                        SpawnConservedColumnClumps(
+                            surf.Left + c * SnowSurface.CellSize,
+                            surf.Y,
+                            surf.Heights[c],
+                            0f, 12f);
                         surf.Heights[c] = 0f;
                     }
                 }
@@ -281,7 +335,7 @@ public sealed class SnowPhysics
             surf.LastSeenFrame = _frameCounter;
         }
 
-        // Any surface that disappeared (window closed or minimized!) drops ALL its snow!
+        // Any surface that disappeared (window closed or minimized!) drops 100% of its snow mass!
         _staleSurfaceIds.Clear();
         foreach (var kv in Surfaces)
         {
@@ -296,42 +350,105 @@ public sealed class SnowPhysics
             {
                 if (gone.HasSnow)
                 {
-                    ShedSurfaceSnow(gone, 1.0f, 0f, 10f);
+                    DropSurfaceSnowConserved(gone, gone.Left, gone.Y, 1.0f, 0f, 8f);
                 }
                 Surfaces.Remove(id);
             }
         }
     }
 
-    private void ShedSurfaceSnow(SnowSurface surf, float ratio, float inheritVx, float inheritVy)
+    /// <summary>
+    /// Shifts snow cells opposite to window movement by `shiftCells`.
+    /// Any cells pushed off the left or right edge fall immediately with 100% conserved mass!
+    /// </summary>
+    private void ShiftSnowAndSpillOverhang(SnowSurface surf, float oldLeft, float oldY, int shiftCells, float windowDx)
+    {
+        int n = surf.CellCount;
+        var h = surf.Heights;
+
+        if (shiftCells > 0)
+        {
+            // Window moved RIGHT -> snow slides LEFT relative to window; cells [0 .. shiftCells-1] spill off left edge!
+            int spillEnd = Math.Min(n, shiftCells);
+            for (int c = 0; c < spillEnd; c++)
+            {
+                if (h[c] > 0.15f)
+                {
+                    float worldX = oldLeft + c * SnowSurface.CellSize;
+                    SpawnConservedColumnClumps(worldX, oldY, h[c], -MathF.Min(40f, MathF.Abs(windowDx) * 0.6f), 15f);
+                }
+            }
+            for (int c = 0; c < n; c++)
+            {
+                int src = c + shiftCells;
+                h[c] = src < n ? h[src] : 0f;
+            }
+        }
+        else
+        {
+            // Window moved LEFT -> snow slides RIGHT relative to window; cells [n+shiftCells .. n-1] spill off right edge!
+            int absShift = -shiftCells;
+            int spillStart = Math.Max(0, n - absShift);
+            for (int c = spillStart; c < n; c++)
+            {
+                if (h[c] > 0.15f)
+                {
+                    float worldX = oldLeft + c * SnowSurface.CellSize;
+                    SpawnConservedColumnClumps(worldX, oldY, h[c], MathF.Min(40f, MathF.Abs(windowDx) * 0.6f), 15f);
+                }
+            }
+            for (int c = n - 1; c >= 0; c--)
+            {
+                int src = c - absShift;
+                h[c] = src >= 0 ? h[src] : 0f;
+            }
+        }
+    }
+
+    private void DropSurfaceSnowConserved(SnowSurface surf, float worldLeft, float worldY, float ratio, float inheritVx, float inheritVy)
     {
         for (int c = 0; c < surf.CellCount; c++)
         {
             float h = surf.Heights[c];
-            if (h < 0.4f) continue;
+            if (h < 0.15f) continue;
 
-            float drop = h * ratio;
-            surf.Heights[c] = ratio >= 0.99f ? 0f : h - drop;
+            float dropMass = h * ratio;
+            surf.Heights[c] = ratio >= 0.99f ? 0f : h - dropMass;
 
-            // Spawn 1-3 falling chunks depending on pile height
-            int chunks = h > 16f ? 2 : 1;
-            if ((c & 1) == 0 || h > 8f)
-            {
-                for (int k = 0; k < chunks; k++)
-                {
-                    float px = surf.Left + c * SnowSurface.CellSize + (float)(_rng.NextDouble() * 4 - 2);
-                    float py = surf.Y - (float)(_rng.NextDouble() * MathF.Min(h, 24f));
-                    float vx = Math.Clamp(inheritVx, -160f, 160f) + (float)(_rng.NextDouble() * 56 - 28);
-                    float vy = Math.Clamp(inheritVy, -40f, 80f) + (float)(_rng.NextDouble() * 35 - 10);
-                    float size = Math.Clamp(2.5f + drop * 0.35f, 2.5f, 7.5f);
-                    SpawnLooseGrain(px, py, vx, vy, size);
-                }
-            }
+            float worldX = worldLeft + c * SnowSurface.CellSize;
+            SpawnConservedColumnClumps(worldX, worldY, dropMass, inheritVx, inheritVy);
         }
         if (ratio >= 0.99f) surf.HasSnow = false;
     }
 
-    private void SpawnLooseGrain(float x, float y, float vx, float vy, float size)
+    /// <summary>
+    /// Converts a snow column of height `totalMass` into stacked falling snow clumps
+    /// whose combined `Mass` equals `totalMass` (100% conserved!).
+    /// Bigger snowbanks visually fall as thick, multi-layered avalanches.
+    /// </summary>
+    private void SpawnConservedColumnClumps(float worldX, float baseY, float totalMass, float baseVx, float baseVy)
+    {
+        if (totalMass <= 0.15f) return;
+
+        // Split taller piles into vertically stacked clumps so a 50px snowbank looks like a real collapsing drift
+        int clumps = Math.Clamp((int)MathF.Ceiling(totalMass / 7.5f), 1, 7);
+        float massPerClump = totalMass / clumps;
+
+        for (int k = 0; k < clumps; k++)
+        {
+            float fracY = (k + 0.5f) / clumps;
+            float px = worldX + (float)(_rng.NextDouble() * 4.0 - 2.0);
+            float py = baseY - fracY * totalMass;
+            float vx = Math.Clamp(baseVx, -180f, 180f) + (float)(_rng.NextDouble() * 46.0 - 23.0);
+            // Upper layers lag slightly behind lower layers for natural avalanche tumbling
+            float vy = Math.Clamp(baseVy, -40f, 90f) + (float)(_rng.NextDouble() * 30.0 - 12.0) - fracY * 18f;
+            float visualSize = Math.Clamp(3.6f + massPerClump * 0.95f, 3.6f, 13.5f);
+
+            SpawnLooseGrain(px, py, vx, vy, visualSize, massPerClump);
+        }
+    }
+
+    private void SpawnLooseGrain(float x, float y, float vx, float vy, float visualSize, float mass)
     {
         int idx = _looseCursor;
         _looseCursor = (_looseCursor + 1) % MaxLoosePool;
@@ -342,9 +459,10 @@ public sealed class SnowPhysics
             Y = y,
             Vx = vx,
             Vy = vy,
-            Size = size,
-            Alpha = 0.92f,
-            Life = 7.0f
+            Size = visualSize,
+            Mass = mass,
+            Alpha = 0.95f,
+            Life = 8.0f
         };
     }
 
@@ -359,7 +477,7 @@ public sealed class SnowPhysics
         int maxFlakes = Math.Clamp(settings.MaxFlakes, 40, MaxFlakePool);
 
         // 1. Spawn new snowflakes up to MaxFlakes
-        float spawnRate = 38f * intensity * (0.5f + 0.5f * fallSpeed);
+        float spawnRate = 42f * intensity * (0.5f + 0.5f * fallSpeed);
         _spawnAccumulator += spawnRate * dt;
         int toSpawn = (int)_spawnAccumulator;
         _spawnAccumulator -= toSpawn;
@@ -382,7 +500,6 @@ public sealed class SnowPhysics
             }
         }
 
-        // Deactivate excess flakes if user lowered MaxFlakes slider
         for (int i = maxFlakes; i < MaxFlakePool; i++)
             Flakes[i].Active = false;
 
@@ -402,13 +519,11 @@ public sealed class SnowPhysics
             f.Y += dy;
             f.Angle += f.Spin * dt;
 
-            // Wrap horizontally across virtual screen
             if (f.X < -24f) f.X += _width + 48f;
             else if (f.X > _width + 24f) f.X -= _width + 48f;
 
-            // Check landing on any surface (only mid & near flakes or all flakes if depth > 0.42)
             bool landed = false;
-            if (f.Depth > 0.40f && dy > 0)
+            if (f.Depth > 0.38f && dy > 0)
             {
                 foreach (var surf in Surfaces.Values)
                 {
@@ -417,10 +532,12 @@ public sealed class SnowPhysics
                     if (cell < 0 || cell >= surf.CellCount || !surf.VisibleMask[cell]) continue;
 
                     float surfaceTop = surf.Y - surf.Heights[cell];
-                    if (prevY <= surfaceTop + 4f && f.Y >= surfaceTop)
+                    if (prevY <= surfaceTop + 5f && f.Y >= surfaceTop)
                     {
-                        float deposit = (0.55f + f.Size * 0.14f);
-                        surf.Deposit(f.X, deposit, maxPile);
+                        // Rich organic snow buildup (with slight natural drift clustering so it forms real banks, not a flat strip)
+                        float driftMod = 0.72f + 0.56f * (0.5f + 0.5f * MathF.Sin(f.X * 0.017f + surf.SurfaceId * 0.001f));
+                        float depositMass = (1.65f + f.Size * 0.24f) * driftMod;
+                        surf.Deposit(f.X, depositMass, maxPile);
                         f.Active = false;
                         landed = true;
                         break;
@@ -434,7 +551,7 @@ public sealed class SnowPhysics
             }
         }
 
-        // 3. Update loose falling snow grains (from moved/closed windows & snowball bursts)
+        // 3. Update loose falling snow clumps (100% mass conserved on landing!)
         for (int i = 0; i < MaxLoosePool; i++)
         {
             ref var g = ref Loose[i];
@@ -447,19 +564,18 @@ public sealed class SnowPhysics
                 continue;
             }
 
-            g.Vy += 480f * dt; // Gravity
-            g.Vx += (wind * 0.35f - g.Vx * 0.6f) * dt; // Gentle air drag + wind
+            g.Vy += 540f * dt; // Realistic gravity
+            g.Vx += (wind * 0.28f - g.Vx * 0.55f) * dt;
             float prevY = g.Y;
             g.X += g.Vx * dt;
             g.Y += g.Vy * dt;
 
-            if (g.Y > _height + 30f)
+            if (g.Y > _height + 40f)
             {
                 g.Active = false;
                 continue;
             }
 
-            // Land on lower windows or taskbar
             if (g.Vy > 0f)
             {
                 foreach (var surf in Surfaces.Values)
@@ -469,9 +585,10 @@ public sealed class SnowPhysics
                     if (cell < 0 || cell >= surf.CellCount || !surf.VisibleMask[cell]) continue;
 
                     float surfaceTop = surf.Y - surf.Heights[cell];
-                    if (prevY <= surfaceTop + 10f && g.Y >= surfaceTop)
+                    if (prevY <= surfaceTop + 14f && g.Y >= surfaceTop)
                     {
-                        surf.Deposit(g.X, g.Size * 0.45f, maxPile);
+                        // Deposit the EXACT conserved Mass back onto the landing surface!
+                        surf.Deposit(g.X, g.Mass, maxPile);
                         g.Active = false;
                         break;
                     }
@@ -479,10 +596,10 @@ public sealed class SnowPhysics
             }
         }
 
-        // 4. Interactive Snowball Rolling & Snowball Physics
+        // 4. Interactive Snowball Rolling & Mass-Conserving Throw/Splat Physics
         UpdateMouseSnowballs(dt, settings, maxPile);
 
-        // 5. Smooth angle-of-repose relaxation & optional Auto-Melt / Despawn
+        // 5. Organic angle-of-repose relaxation & optional Auto-Melt / Despawn
         bool relaxThisFrame = (_frameCounter & 1) == 0;
         float melt = settings.AutoDespawn ? (float)settings.DespawnRate * dt : 0f;
 
@@ -496,20 +613,20 @@ public sealed class SnowPhysics
 
             if (relaxThisFrame)
             {
-                // Smooth steep slopes so snowdrifts always look natural and wind-sculpted
-                const float maxSlope = 1.65f;
+                // Steeper natural snow angle-of-repose (2.45px per 4px cell ≈ 31° real packed snow slope!)
+                const float maxSlope = 2.45f;
                 for (int c = 0; c < n - 1; c++)
                 {
                     float diff = h[c] - h[c + 1];
                     if (diff > maxSlope)
                     {
-                        float transfer = (diff - maxSlope) * 0.32f;
+                        float transfer = (diff - maxSlope) * 0.28f;
                         h[c] -= transfer;
                         if (surf.VisibleMask[c + 1]) h[c + 1] = MathF.Min(maxPile, h[c + 1] + transfer);
                     }
                     else if (diff < -maxSlope)
                     {
-                        float transfer = (-diff - maxSlope) * 0.32f;
+                        float transfer = (-diff - maxSlope) * 0.28f;
                         h[c + 1] -= transfer;
                         if (surf.VisibleMask[c]) h[c] = MathF.Min(maxPile, h[c] + transfer);
                     }
@@ -534,8 +651,8 @@ public sealed class SnowPhysics
     {
         float rawVx = (_mouseX - _prevMouseX) / dt;
         float rawVy = (_mouseY - _prevMouseY) / dt;
-        _mouseVelX = _mouseVelX * 0.65f + Math.Clamp(rawVx, -1600f, 1600f) * 0.35f;
-        _mouseVelY = _mouseVelY * 0.65f + Math.Clamp(rawVy, -1600f, 1600f) * 0.35f;
+        _mouseVelX = _mouseVelX * 0.60f + Math.Clamp(rawVx, -1800f, 1800f) * 0.40f;
+        _mouseVelY = _mouseVelY * 0.60f + Math.Clamp(rawVy, -1800f, 1800f) * 0.40f;
         _prevMouseX = _mouseX;
         _prevMouseY = _mouseY;
 
@@ -543,22 +660,28 @@ public sealed class SnowPhysics
         {
             if (_mouseDown && !_mouseWasDown)
             {
-                // Check if user clicked on or right near accumulated snow
                 if (IsNearAccumulatedSnow(_mouseX, _mouseY, out var surf))
                 {
-                    _heldSnowballIdx = AllocateSnowball();
-                    if (_heldSnowballIdx >= 0)
+                    float initialScoop = surf.Scoop(_mouseX, 12f);
+                    if (initialScoop > 0.2f)
                     {
-                        Snowballs[_heldSnowballIdx] = new Snowball
+                        _heldSnowballIdx = AllocateSnowball();
+                        if (_heldSnowballIdx >= 0)
                         {
-                            Active = true,
-                            HeldByMouse = true,
-                            X = _mouseX,
-                            Y = MathF.Min(_mouseY, surf.Y - 6f),
-                            Radius = 7.5f,
-                            Angle = 0f,
-                            Life = 18f
-                        };
+                            float startMass = initialScoop;
+                            float startR = MassToSnowballRadius(startMass);
+                            Snowballs[_heldSnowballIdx] = new Snowball
+                            {
+                                Active = true,
+                                HeldByMouse = true,
+                                X = _mouseX,
+                                Y = MathF.Min(_mouseY, surf.Y - startR * 0.8f),
+                                Mass = startMass,
+                                Radius = startR,
+                                Angle = 0f,
+                                Life = 25f
+                            };
+                        }
                     }
                 }
             }
@@ -568,44 +691,45 @@ public sealed class SnowPhysics
                 if (sb.Active && sb.HeldByMouse)
                 {
                     float prevX = sb.X;
-                    sb.X = sb.X * 0.25f + _mouseX * 0.75f;
-                    sb.Y = sb.Y * 0.25f + _mouseY * 0.75f;
+                    sb.X = sb.X * 0.22f + _mouseX * 0.78f;
+                    sb.Y = sb.Y * 0.22f + _mouseY * 0.78f;
 
                     float movedX = sb.X - prevX;
-                    if (MathF.Abs(movedX) > 0.3f)
+                    if (MathF.Abs(movedX) > 0.25f)
                     {
-                        sb.Angle += movedX / MathF.Max(6f, sb.Radius);
+                        sb.Angle += movedX / MathF.Max(5f, sb.Radius);
                     }
 
-                    // Scoop snow from any surface the rolling snowball touches!
+                    // Scoop snow from any surface the rolling snowball touches & grow directly from scooped Mass!
                     foreach (var surf in Surfaces.Values)
                     {
                         if (!surf.HasSnow) continue;
                         if (sb.X < surf.Left - sb.Radius || sb.X > surf.Right + sb.Radius) continue;
 
                         float distY = surf.Y - sb.Y;
-                        if (distY >= -16f && distY <= sb.Radius + 28f)
+                        if (distY >= -20f && distY <= sb.Radius + 32f)
                         {
-                            // Keep ball rolling smoothly along the surface if dragged horizontally near it
-                            if (MathF.Abs(_mouseY - surf.Y) < sb.Radius + 24f)
+                            if (MathF.Abs(_mouseY - surf.Y) < sb.Radius + 28f)
                                 sb.Y = MathF.Min(sb.Y, surf.Y - sb.Radius * 0.85f);
 
-                            float scooped = surf.Scoop(sb.X, sb.Radius * 1.15f);
+                            float scooped = surf.Scoop(sb.X, MathF.Max(10f, sb.Radius * 1.15f));
                             if (scooped > 0.05f)
                             {
-                                // Area grows proportional to scooped snow volume
-                                float area = sb.Radius * sb.Radius + scooped * 6.5f;
-                                sb.Radius = MathF.Min(46f, MathF.Sqrt(area));
+                                sb.Mass += scooped;
+                                sb.Radius = MassToSnowballRadius(sb.Mass);
 
-                                // Kick up a couple of tiny powder grains as it rolls
-                                if (_rng.NextDouble() < 0.45)
+                                // Kick up tiny powder spray while rolling
+                                if (_rng.NextDouble() < 0.50)
                                 {
+                                    float sprayMass = MathF.Min(0.8f, scooped * 0.08f);
+                                    sb.Mass = MathF.Max(0.5f, sb.Mass - sprayMass);
                                     SpawnLooseGrain(
-                                        sb.X - MathF.Sign(movedX) * sb.Radius * 0.6f,
-                                        sb.Y + sb.Radius * 0.5f,
-                                        -movedX * 1.5f + (float)(_rng.NextDouble() * 40 - 20),
-                                        -(float)(_rng.NextDouble() * 65 + 20),
-                                        (float)(_rng.NextDouble() * 2.5 + 2.0));
+                                        sb.X - MathF.Sign(movedX) * sb.Radius * 0.65f,
+                                        sb.Y + sb.Radius * 0.55f,
+                                        -movedX * 1.6f + (float)(_rng.NextDouble() * 45 - 22.5),
+                                        -(float)(_rng.NextDouble() * 75 + 25),
+                                        3.2f + sprayMass * 1.5f,
+                                        sprayMass);
                                 }
                             }
                         }
@@ -614,13 +738,12 @@ public sealed class SnowPhysics
             }
             else if (!_mouseDown && _mouseWasDown && _heldSnowballIdx >= 0)
             {
-                // Release / throw the snowball with cursor momentum!
                 ref var sb = ref Snowballs[_heldSnowballIdx];
                 if (sb.Active)
                 {
                     sb.HeldByMouse = false;
-                    sb.Vx = Math.Clamp(_mouseVelX * 0.65f, -950f, 950f);
-                    sb.Vy = Math.Clamp(_mouseVelY * 0.65f, -950f, 450f);
+                    sb.Vx = Math.Clamp(_mouseVelX * 0.68f, -1050f, 1050f);
+                    sb.Vy = Math.Clamp(_mouseVelY * 0.68f, -1050f, 500f);
                 }
                 _heldSnowballIdx = -1;
             }
@@ -640,74 +763,80 @@ public sealed class SnowPhysics
             if (!sb.Active || sb.HeldByMouse) continue;
 
             sb.Life -= dt;
-            if (sb.Life <= 0f || sb.Y > _height + 80f || sb.X < -100f || sb.X > _width + 100f)
+            if (sb.Life <= 0f || sb.Y > _height + 100f || sb.X < -120f || sb.X > _width + 120f)
             {
                 sb.Active = false;
                 continue;
             }
 
-            sb.Vy += 680f * dt; // Gravity
+            sb.Vy += 720f * dt; // Gravity
             float prevY = sb.Y;
             sb.X += sb.Vx * dt;
             sb.Y += sb.Vy * dt;
-            sb.Angle += (sb.Vx * dt) / MathF.Max(6f, sb.Radius);
+            sb.Angle += (sb.Vx * dt) / MathF.Max(5f, sb.Radius);
 
-            // Collide with surfaces
             foreach (var surf in Surfaces.Values)
             {
                 if (sb.X < surf.Left || sb.X > surf.Right) continue;
                 int cell = (int)((sb.X - surf.Left) / SnowSurface.CellSize);
                 if (cell < 0 || cell >= surf.CellCount || !surf.VisibleMask[cell]) continue;
 
-                float groundY = surf.Y - surf.Heights[cell] * 0.5f - sb.Radius * 0.85f;
-                if (prevY <= groundY + 18f && sb.Y >= groundY && sb.Vy > 0f)
+                float groundY = surf.Y - surf.Heights[cell] * 0.45f - sb.Radius * 0.85f;
+                if (prevY <= groundY + 22f && sb.Y >= groundY && sb.Vy > 0f)
                 {
                     float impactSpeed = sb.Vy;
                     sb.Y = groundY;
 
-                    if (impactSpeed > 260f)
+                    if (impactSpeed > 220f)
                     {
-                        // Hard splat! Burst into powder and deposit snow onto the surface
-                        int burst = Math.Clamp((int)(sb.Radius * 0.9f), 8, 28);
-                        for (int k = 0; k < burst; k++)
+                        // FULL MASS-CONSERVING SPLAT! Releases 100% of sb.Mass back into the world!
+                        float directMass = sb.Mass * 0.55f;
+                        float burstTotalMass = sb.Mass * 0.45f;
+
+                        // 1) Deposit 55% directly as a plush snow pile at the impact zone
+                        surf.DepositWide(sb.X, directMass, sb.Radius * 1.45f, maxPile);
+
+                        // 2) Burst remaining 45% as heavy snow chunks whose Mass sums to burstTotalMass
+                        int chunks = Math.Clamp((int)(sb.Radius * 0.85f), 10, 48);
+                        float massPerChunk = burstTotalMass / chunks;
+                        for (int k = 0; k < chunks; k++)
                         {
                             float ang = (float)(_rng.NextDouble() * Math.PI);
-                            float spd = (float)(_rng.NextDouble() * 140 + 30);
+                            float spd = (float)(_rng.NextDouble() * (130f + sb.Radius * 2.2f) + 35f);
+                            float visSize = Math.Clamp(3.5f + massPerChunk * 0.8f, 3.5f, 13.0f);
                             SpawnLooseGrain(
                                 sb.X + (float)(_rng.NextDouble() * sb.Radius - sb.Radius * 0.5f),
-                                surf.Y - sb.Radius * 0.3f,
+                                surf.Y - sb.Radius * 0.35f,
                                 MathF.Cos(ang) * spd + sb.Vx * 0.25f,
                                 -MathF.Sin(ang) * spd,
-                                (float)(_rng.NextDouble() * 3.5 + 2.5));
+                                visSize,
+                                massPerChunk);
                         }
-                        surf.Deposit(sb.X, sb.Radius * 0.75f, maxPile);
-                        surf.Deposit(sb.X - sb.Radius * 0.5f, sb.Radius * 0.45f, maxPile);
-                        surf.Deposit(sb.X + sb.Radius * 0.5f, sb.Radius * 0.45f, maxPile);
                         sb.Active = false;
                     }
                     else
                     {
                         // Gentle bounce / roll along the surface
-                        sb.Vy = -impactSpeed * 0.28f;
-                        if (MathF.Abs(sb.Vy) < 25f) sb.Vy = 0f;
-                        sb.Vx *= MathF.Pow(0.25f, dt);
+                        sb.Vy = -impactSpeed * 0.26f;
+                        if (MathF.Abs(sb.Vy) < 28f) sb.Vy = 0f;
+                        sb.Vx *= MathF.Pow(0.24f, dt);
 
-                        // While rolling fast enough, scoop a little more snow!
-                        if (MathF.Abs(sb.Vx) > 35f && surf.HasSnow)
+                        if (MathF.Abs(sb.Vx) > 30f && surf.HasSnow)
                         {
-                            float scooped = surf.Scoop(sb.X, sb.Radius * 0.8f);
+                            float scooped = surf.Scoop(sb.X, sb.Radius * 0.9f);
                             if (scooped > 0.05f)
                             {
-                                sb.Radius = MathF.Min(46f, MathF.Sqrt(sb.Radius * sb.Radius + scooped * 4f));
+                                sb.Mass += scooped;
+                                sb.Radius = MassToSnowballRadius(sb.Mass);
                             }
                         }
-                        else if (MathF.Abs(sb.Vx) < 12f && sb.Vy == 0f)
+                        else if (MathF.Abs(sb.Vx) < 10f && sb.Vy == 0f)
                         {
-                            // Rests gently and eventually melts if AutoDespawn is on
                             if (settings.AutoDespawn)
                             {
-                                sb.Radius -= (float)settings.DespawnRate * 0.4f * dt;
-                                if (sb.Radius < 3f) sb.Active = false;
+                                sb.Mass -= (float)settings.DespawnRate * 3.0f * dt;
+                                if (sb.Mass <= 0.5f) sb.Active = false;
+                                else sb.Radius = MassToSnowballRadius(sb.Mass);
                             }
                         }
                     }
@@ -722,14 +851,13 @@ public sealed class SnowPhysics
         foreach (var surf in Surfaces.Values)
         {
             if (!surf.HasSnow) continue;
-            if (x < surf.Left - 12f || x > surf.Right + 12f) continue;
+            if (x < surf.Left - 14f || x > surf.Right + 14f) continue;
 
             float h = surf.SampleHeight(x);
-            // Also check neighbors in case cursor is right at edge of a mound
-            if (h < 2f)
+            if (h < 1.5f)
                 h = MathF.Max(surf.SampleHeight(x - 10f), surf.SampleHeight(x + 10f));
 
-            if (h >= 2.0f && y >= surf.Y - h - 22f && y <= surf.Y + 14f)
+            if (h >= 1.5f && y >= surf.Y - h - 24f && y <= surf.Y + 14f)
             {
                 hitSurface = surf;
                 return true;
@@ -744,7 +872,6 @@ public sealed class SnowPhysics
         for (int i = 0; i < MaxSnowballs; i++)
             if (!Snowballs[i].Active) return i;
 
-        // Evict oldest non-held snowball
         for (int i = 0; i < MaxSnowballs; i++)
             if (!Snowballs[i].HeldByMouse) return i;
 
@@ -753,14 +880,14 @@ public sealed class SnowPhysics
 
     private void InitFlake(ref Snowflake f, bool startAtTop)
     {
-        float depth = 0.35f + (float)_rng.NextDouble() * 0.65f; // 0.35..1.0
+        float depth = 0.35f + (float)_rng.NextDouble() * 0.65f;
         int sprite;
         if (depth < 0.52f)
-            sprite = _rng.Next(5, 7); // Soft distant bokeh / powder flakes
+            sprite = _rng.Next(5, 7);
         else if (depth < 0.72f)
-            sprite = _rng.Next(2, 6); // Mix of plates, stars, powder
+            sprite = _rng.Next(2, 6);
         else
-            sprite = _rng.Next(0, 5); // Crisp high-detail 6-fold dendritic crystals!
+            sprite = _rng.Next(0, 5);
 
         f.Active = true;
         f.Depth = depth;

@@ -115,12 +115,13 @@ public sealed class SnowOverlayEngine : IDisposable
             var sw = Stopwatch.StartNew();
             double lastFrameTime = sw.Elapsed.TotalSeconds;
             double lastWindowPoll = -1.0;
+            bool hiddenForFullscreen = false;
 
             while (_running)
             {
                 double frameStart = sw.Elapsed.TotalSeconds;
 
-                // Drain Win32 messages (keeps overlay window & low-level mouse hook responsive)
+                // Drain Win32 messages
                 while (Win32.PeekMessage(out var msg, 0, 0, 0, Win32.PM_REMOVE))
                 {
                     if (msg.message == Win32.WM_QUIT)
@@ -138,6 +139,41 @@ public sealed class SnowOverlayEngine : IDisposable
                 lock (_settingsLock) cfg = _settings;
 
                 double now = sw.Elapsed.TotalSeconds;
+
+                // Poll open windows, taskbar, and optional fullscreen-app pause at ~16 Hz
+                if (now - lastWindowPoll >= 0.06)
+                {
+                    lastWindowPoll = now;
+                    _windowTracker.PollSurfaces(_hwnd, _virtX, _virtY, cfg.TaskbarMode, cfg.LandOnWindows, _trackedSurfaces);
+
+                    bool shouldHide = cfg.HideInFullscreenApps && _windowTracker.IsFullscreenAppActive(_hwnd);
+                    if (shouldHide)
+                    {
+                        if (!hiddenForFullscreen)
+                        {
+                            hiddenForFullscreen = true;
+                            ClearCanvas();
+                            _swapChain!.Present(0, PresentFlags.None);
+                        }
+                        lastFrameTime = now;
+                        Thread.Sleep(150);
+                        continue;
+                    }
+                    hiddenForFullscreen = false;
+
+                    _physics.SyncSurfaces(_trackedSurfaces, 0.06f);
+
+                    // Keep overlay reliably topmost above taskbar/windows without stealing focus
+                    Win32.SetWindowPos(_hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+                        Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+                }
+
+                if (hiddenForFullscreen)
+                {
+                    Thread.Sleep(150);
+                    continue;
+                }
+
                 float dt = (float)(now - lastFrameTime);
                 if (dt < 0.001f) dt = 0.001f;
                 lastFrameTime = now;
@@ -146,18 +182,6 @@ public sealed class SnowOverlayEngine : IDisposable
                 {
                     _clearRequested = false;
                     _physics.ClearAllSnow();
-                }
-
-                // Poll open windows & taskbar at ~16 Hz (negligible CPU)
-                if (now - lastWindowPoll >= 0.06)
-                {
-                    lastWindowPoll = now;
-                    _windowTracker.PollSurfaces(_hwnd, _virtX, _virtY, cfg.TaskbarMode, cfg.LandOnWindows, _trackedSurfaces);
-                    _physics.SyncSurfaces(_trackedSurfaces, 0.06f);
-
-                    // Keep overlay reliably topmost above taskbar/windows without stealing focus
-                    Win32.SetWindowPos(_hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
-                        Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
                 }
 
                 // Poll cursor position & left button state cleanly (zero hooks, zero input lag!)
@@ -310,6 +334,14 @@ public sealed class SnowOverlayEngine : IDisposable
         _snowRimBrush = _d2dContext.CreateSolidColorBrush(new Color4(1.0f, 1.0f, 1.0f, 0.98f));
     }
 
+    private void ClearCanvas()
+    {
+        var ctx = _d2dContext!;
+        ctx.BeginDraw();
+        ctx.Clear(new Color4(0, 0, 0, 0));
+        ctx.EndDraw();
+    }
+
     private void RenderFrame()
     {
         var ctx = _d2dContext!;
@@ -337,8 +369,8 @@ public sealed class SnowOverlayEngine : IDisposable
                 grainSrc);
         }
 
-        // 3. Render interactive rolling / airborne snowballs
-        var sbSrc = new Rect(0, 0, SnowflakeAtlas.SpriteSize, SnowflakeAtlas.SpriteSize);
+        // 3. Render interactive rolling / airborne snowballs (256x256 organic packed-snow texture)
+        var sbSrc = new Rect(0, 0, SnowflakeAtlas.SnowballSpriteSize, SnowflakeAtlas.SnowballSpriteSize);
         for (int i = 0; i < SnowPhysics.MaxSnowballs; i++)
         {
             ref readonly var sb = ref phys.Snowballs[i];
@@ -423,32 +455,39 @@ public sealed class SnowOverlayEngine : IDisposable
                 using (var sink = path.Open())
                 {
                     float startX = left + start * SnowSurface.CellSize;
-                    sink.BeginFigure(new Vector2(startX, baseY + 1.5f), FigureBegin.Filled);
+                    sink.BeginFigure(new Vector2(startX, baseY + 2.0f), FigureBegin.Filled);
 
-                    // Trace smooth upper snow crest (sample every 2 cells with gentle midpoint smoothing)
-                    for (int i = start; i <= end; i++)
+                    // Smooth quadratic Bezier snow crest so drifts look plush and organic (not jagged or flat!)
+                    var prevPt = new Vector2(startX, baseY - h[start]);
+                    sink.AddLine(prevPt);
+
+                    for (int i = start + 1; i <= end; i++)
                     {
                         float x = left + i * SnowSurface.CellSize;
                         float y = baseY - h[i];
-                        sink.AddLine(new Vector2(x, y));
+                        var curPt = new Vector2(x, y);
+                        var midPt = new Vector2((prevPt.X + curPt.X) * 0.5f, (prevPt.Y + curPt.Y) * 0.5f);
+                        sink.AddQuadraticBezier(new QuadraticBezierSegment { Point1 = prevPt, Point2 = midPt });
+                        prevPt = curPt;
                     }
+                    sink.AddLine(prevPt);
 
                     float endX = left + end * SnowSurface.CellSize;
-                    sink.AddLine(new Vector2(endX, baseY + 1.5f));
+                    sink.AddLine(new Vector2(endX, baseY + 2.0f));
                     sink.EndFigure(FigureEnd.Closed);
                     sink.Close();
                 }
 
-                // Soft ice-blue base shadow offset slightly down for 3D depth
-                ctx.Transform = Matrix3x2.CreateTranslation(0f, 1.5f);
+                // Soft ice-blue base shadow offset slightly down for volumetric depth
+                ctx.Transform = Matrix3x2.CreateTranslation(0f, 2.0f);
                 ctx.FillGeometry(path, _snowShadowBrush!);
                 ctx.Transform = Matrix3x2.Identity;
 
-                // Main bright soft snowdrift body
+                // Main bright fluffy snowdrift body
                 ctx.FillGeometry(path, _snowBodyBrush!);
 
-                // Crisp white sunlit highlight along the top edge
-                ctx.DrawGeometry(path, _snowRimBrush!, 1.25f);
+                // Crisp sunlit snow rim highlight
+                ctx.DrawGeometry(path, _snowRimBrush!, 1.5f);
             }
         }
     }

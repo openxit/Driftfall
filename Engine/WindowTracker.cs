@@ -44,6 +44,36 @@ public sealed class WindowTracker
         "DriftfallOverlayClass"
     };
 
+    public bool IsFullscreenAppActive(nint overlayHwnd)
+    {
+        nint fg = Win32.GetForegroundWindow();
+        if (fg == 0 || fg == overlayHwnd || !Win32.IsWindowVisible(fg) || Win32.IsIconic(fg))
+            return false;
+
+        _classNameBuf.Clear();
+        Win32.GetClassName(fg, _classNameBuf, _classNameBuf.Capacity);
+        string cls = _classNameBuf.ToString();
+        if (IgnoredClasses.Contains(cls))
+            return false;
+
+        if (!Win32.GetWindowRect(fg, out var rect))
+            return false;
+
+        // Check if the foreground window covers an entire monitor (exclusive or borderless fullscreen)
+        for (int i = 0; i < _monitors.Count; i++)
+        {
+            var mon = _monitors[i].rcMonitor;
+            if (rect.Left <= mon.Left + 2 &&
+                rect.Top <= mon.Top + 2 &&
+                rect.Right >= mon.Right - 2 &&
+                rect.Bottom >= mon.Bottom - 2)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void PollSurfaces(
         nint overlayHwnd,
         int virtualLeft,
