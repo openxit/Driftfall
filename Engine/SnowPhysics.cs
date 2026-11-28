@@ -473,7 +473,7 @@ public sealed class SnowPhysics
         float fallSpeed = (float)settings.FallSpeed;
         float intensity = (float)settings.Intensity;
         float wind = (float)settings.WindStrength * 55f;
-        float maxPile = (float)settings.MaxPileHeight;
+        float maxPile = settings.NoSnowLimit ? _height : (float)settings.MaxPileHeight;
         int maxFlakes = Math.Clamp(settings.MaxFlakes, 40, MaxFlakePool);
 
         // 1. Spawn new snowflakes up to MaxFlakes
@@ -677,8 +677,20 @@ public sealed class SnowPhysics
         {
             if (_mouseDown && !_mouseWasDown)
             {
-                if (IsNearAccumulatedSnow(_mouseX, _mouseY, out var surf))
+                // 1. First check if user clicked an existing intact snowball on the ground to pick it back up!
+                int pickedIdx = FindSnowballAt(_mouseX, _mouseY);
+                if (pickedIdx >= 0)
                 {
+                    _heldSnowballIdx = pickedIdx;
+                    ref var existing = ref Snowballs[pickedIdx];
+                    existing.HeldByMouse = true;
+                    existing.Vx = 0f;
+                    existing.Vy = 0f;
+                    existing.Life = 60f;
+                }
+                else if (IsNearAccumulatedSnow(_mouseX, _mouseY, out var surf))
+                {
+                    // 2. Otherwise start rolling a brand-new snowball from accumulated snow
                     float initialScoop = surf.Scoop(_mouseX, 12f);
                     if (initialScoop > 0.2f)
                     {
@@ -696,7 +708,7 @@ public sealed class SnowPhysics
                                 Mass = startMass,
                                 Radius = startR,
                                 Angle = 0f,
-                                Life = 25f
+                                Life = 60f
                             };
                         }
                     }
@@ -779,7 +791,10 @@ public sealed class SnowPhysics
             ref var sb = ref Snowballs[i];
             if (!sb.Active || sb.HeldByMouse) continue;
 
-            sb.Life -= dt;
+            // Only expire resting snowballs if AutoDespawn is enabled; otherwise keep them on the ground to pick up!
+            if (settings.AutoDespawn)
+                sb.Life -= dt;
+
             if (sb.Life <= 0f || sb.Y > _height + 100f || sb.X < -120f || sb.X > _width + 120f)
             {
                 sb.Active = false;
@@ -954,6 +969,27 @@ public sealed class SnowPhysics
                 Math.Clamp(3.2f + massPerChunk * 0.8f, 3.2f, 9.5f),
                 massPerChunk);
         }
+    }
+
+    private int FindSnowballAt(float x, float y)
+    {
+        int bestIdx = -1;
+        float bestDistSq = float.MaxValue;
+        for (int i = 0; i < MaxSnowballs; i++)
+        {
+            ref readonly var sb = ref Snowballs[i];
+            if (!sb.Active || sb.HeldByMouse) continue;
+            float dx = sb.X - x;
+            float dy = sb.Y - y;
+            float hitR = sb.Radius + 14f;
+            float distSq = dx * dx + dy * dy;
+            if (distSq <= hitR * hitR && distSq < bestDistSq)
+            {
+                bestDistSq = distSq;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
     }
 
     private bool IsNearAccumulatedSnow(float x, float y, out SnowSurface hitSurface)

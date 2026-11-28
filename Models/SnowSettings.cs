@@ -17,6 +17,7 @@ public sealed class SnowSettings
     public double WindStrength { get; set; } = 0.25;      // -1.5 .. 1.5
     public int MaxFlakes { get; set; } = 420;             // 60 .. 1200
     public double MaxPileHeight { get; set; } = 64.0;     // 16 .. 150 px (Snow Limit)
+    public bool NoSnowLimit { get; set; } = false;        // Allow snow to fill the entire screen
     public TaskbarBehavior TaskbarMode { get; set; } = TaskbarBehavior.AccumulateOnTaskbar;
     public bool LandOnWindows { get; set; } = true;
     public bool HideInFullscreenApps { get; set; } = false; // Default OFF as requested

@@ -70,6 +70,7 @@ public partial class MainWindow : Window
         IntensitySlider.Value = _settings.Intensity;
         WindSlider.Value = _settings.WindStrength;
         MaxFlakesSlider.Value = _settings.MaxFlakes;
+        NoSnowLimitToggle.IsChecked = _settings.NoSnowLimit;
         MaxPileSlider.Value = _settings.MaxPileHeight;
         TaskbarModeCombo.SelectedIndex = (int)_settings.TaskbarMode;
         LandOnWindowsToggle.IsChecked = _settings.LandOnWindows;
@@ -90,7 +91,10 @@ public partial class MainWindow : Window
         IntensityLabel.Text = $"{IntensitySlider.Value:0.00}×";
         WindLabel.Text = $"{WindSlider.Value:+0.00;-0.00;0.00}";
         MaxFlakesLabel.Text = $"{(int)MaxFlakesSlider.Value}";
-        MaxPileLabel.Text = $"{(int)MaxPileSlider.Value} px";
+        bool noLimit = NoSnowLimitToggle.IsChecked == true;
+        MaxPileLabel.Text = noLimit ? "No Limit" : $"{(int)MaxPileSlider.Value} px";
+        MaxPilePanel.IsEnabled = !noLimit;
+        MaxPilePanel.Opacity = noLimit ? 0.45 : 1.0;
         MeltRateLabel.Text = $"{MeltRateSlider.Value:0.00} px/s";
         MeltSpeedPanel.IsEnabled = AutoDespawnToggle.IsChecked == true;
         MeltSpeedPanel.Opacity = AutoDespawnToggle.IsChecked == true ? 1.0 : 0.45;
@@ -124,6 +128,7 @@ public partial class MainWindow : Window
         _settings.Intensity = IntensitySlider.Value;
         _settings.WindStrength = WindSlider.Value;
         _settings.MaxFlakes = (int)MaxFlakesSlider.Value;
+        _settings.NoSnowLimit = NoSnowLimitToggle.IsChecked == true;
         _settings.MaxPileHeight = MaxPileSlider.Value;
         _settings.TaskbarMode = (TaskbarBehavior)Math.Clamp(TaskbarModeCombo.SelectedIndex, 0, 2);
         _settings.LandOnWindows = LandOnWindowsToggle.IsChecked == true;

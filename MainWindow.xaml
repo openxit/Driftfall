@@ -32,7 +32,7 @@
                     <TextBlock Text="Driftfall" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                     <Border Background="#1C222D" BorderBrush="#28303F" BorderThickness="1" CornerRadius="4"
                             Padding="6,1" Margin="9,2,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="v1.1.1" FontSize="10.5" Foreground="{StaticResource TextSecondary}"/>
+                        <TextBlock Text="v1.1.2" FontSize="10.5" Foreground="{StaticResource TextSecondary}"/>
                     </Border>
                 </StackPanel>
                 <TextBlock x:Name="StatusSubtitle" Text="Stopped — click Start to enable desktop snow"
@@ -178,14 +178,24 @@
                         </DockPanel>
 
                         <!-- Snow Limit (Max Pile Height) -->
-                        <Grid Margin="0,0,0,12">
+                        <DockPanel Margin="0,0,0,8">
+                            <StackPanel>
+                                <TextBlock Text="No Snow Limit (Full Screen)" FontSize="12.5" Foreground="{StaticResource TextPrimary}"/>
+                                <TextBlock Text="Allow snow to pile up without height cap across the screen"
+                                           FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                            </StackPanel>
+                            <CheckBox x:Name="NoSnowLimitToggle" Style="{StaticResource ToggleSwitch}"
+                                      HorizontalAlignment="Right" Checked="SettingsToggle_Changed" Unchecked="SettingsToggle_Changed"/>
+                        </DockPanel>
+
+                        <Grid x:Name="MaxPilePanel" Margin="0,0,0,12">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <DockPanel>
-                                <TextBlock Text="Snow Limit (Max Drift Height)" FontSize="12.5" Foreground="{StaticResource TextPrimary}"/>
-                                <TextBlock x:Name="MaxPileLabel" Text="44 px" FontSize="12"
+                                <TextBlock Text="Snow Limit (Max Drift Height)" FontSize="12" Foreground="{StaticResource TextSecondary}"/>
+                                <TextBlock x:Name="MaxPileLabel" Text="64 px" FontSize="11.5"
                                            Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right"/>
                             </DockPanel>
                             <Slider x:Name="MaxPileSlider" Grid.Row="1" Style="{StaticResource CleanSlider}"
