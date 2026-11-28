@@ -570,6 +570,23 @@ public sealed class SnowPhysics
             g.X += g.Vx * dt;
             g.Y += g.Vy * dt;
 
+            // Keep loose snow chunks inside outer desktop edges so no mass is lost off-screen
+            if (g.X < 2f)
+            {
+                g.X = 2f;
+                g.Vx = MathF.Abs(g.Vx) * 0.38f;
+            }
+            else if (g.X > _width - 2f)
+            {
+                g.X = _width - 2f;
+                g.Vx = -MathF.Abs(g.Vx) * 0.38f;
+            }
+            if (g.Y < 2f)
+            {
+                g.Y = 2f;
+                g.Vy = MathF.Abs(g.Vy) * 0.30f;
+            }
+
             if (g.Y > _height + 40f)
             {
                 g.Active = false;
@@ -775,6 +792,51 @@ public sealed class SnowPhysics
             sb.Y += sb.Vy * dt;
             sb.Angle += (sb.Vx * dt) / MathF.Max(5f, sb.Radius);
 
+            // Outer monitor edge collisions (left, right, top): bounce on medium throws, shatter on hard throws!
+            if (sb.X - sb.Radius <= 0f && sb.Vx < 0f)
+            {
+                sb.X = sb.Radius;
+                if (MathF.Abs(sb.Vx) > 420f)
+                {
+                    ShatterSnowballAgainstEdge(ref sb, normalX: 1f, normalY: 0f);
+                    continue;
+                }
+                else
+                {
+                    ChipSnowballOnEdge(ref sb, normalX: 1f, normalY: 0f);
+                    sb.Vx = -sb.Vx * 0.52f;
+                }
+            }
+            else if (sb.X + sb.Radius >= _width && sb.Vx > 0f)
+            {
+                sb.X = _width - sb.Radius;
+                if (MathF.Abs(sb.Vx) > 420f)
+                {
+                    ShatterSnowballAgainstEdge(ref sb, normalX: -1f, normalY: 0f);
+                    continue;
+                }
+                else
+                {
+                    ChipSnowballOnEdge(ref sb, normalX: -1f, normalY: 0f);
+                    sb.Vx = -sb.Vx * 0.52f;
+                }
+            }
+
+            if (sb.Y - sb.Radius <= 0f && sb.Vy < 0f)
+            {
+                sb.Y = sb.Radius;
+                if (MathF.Abs(sb.Vy) > 420f)
+                {
+                    ShatterSnowballAgainstEdge(ref sb, normalX: 0f, normalY: 1f);
+                    continue;
+                }
+                else
+                {
+                    ChipSnowballOnEdge(ref sb, normalX: 0f, normalY: 1f);
+                    sb.Vy = -sb.Vy * 0.45f;
+                }
+            }
+
             foreach (var surf in Surfaces.Values)
             {
                 if (sb.X < surf.Left || sb.X > surf.Right) continue;
@@ -843,6 +905,54 @@ public sealed class SnowPhysics
                     break;
                 }
             }
+        }
+    }
+
+    private void ShatterSnowballAgainstEdge(ref Snowball sb, float normalX, float normalY)
+    {
+        int chunks = Math.Clamp((int)(sb.Radius * 0.95f), 12, 54);
+        float massPerChunk = sb.Mass / chunks;
+        float impactSpeed = MathF.Sqrt(sb.Vx * sb.Vx + sb.Vy * sb.Vy);
+
+        for (int k = 0; k < chunks; k++)
+        {
+            float spread = (float)(_rng.NextDouble() * 1.9 - 0.95);
+            float baseAng = MathF.Atan2(normalY, normalX) + spread;
+            float spd = (float)(_rng.NextDouble() * Math.Clamp(impactSpeed * 0.42f, 80f, 260f) + 35f);
+            float visSize = Math.Clamp(3.5f + massPerChunk * 0.85f, 3.5f, 13.5f);
+
+            SpawnLooseGrain(
+                sb.X + normalX * sb.Radius * 0.25f + (float)(_rng.NextDouble() * sb.Radius - sb.Radius * 0.5f),
+                sb.Y + normalY * sb.Radius * 0.25f + (float)(_rng.NextDouble() * sb.Radius - sb.Radius * 0.5f),
+                MathF.Cos(baseAng) * spd,
+                MathF.Sin(baseAng) * spd,
+                visSize,
+                massPerChunk);
+        }
+        sb.Active = false;
+    }
+
+    private void ChipSnowballOnEdge(ref Snowball sb, float normalX, float normalY)
+    {
+        float chipTotal = sb.Mass * 0.14f;
+        if (chipTotal < 0.4f) return;
+
+        sb.Mass = MathF.Max(0.5f, sb.Mass - chipTotal);
+        sb.Radius = MassToSnowballRadius(sb.Mass);
+
+        int chunks = Math.Clamp((int)(sb.Radius * 0.25f), 3, 10);
+        float massPerChunk = chipTotal / chunks;
+        for (int k = 0; k < chunks; k++)
+        {
+            float baseAng = MathF.Atan2(normalY, normalX) + (float)(_rng.NextDouble() * 1.5 - 0.75);
+            float spd = (float)(_rng.NextDouble() * 110f + 35f);
+            SpawnLooseGrain(
+                sb.X - normalX * sb.Radius * 0.4f,
+                sb.Y - normalY * sb.Radius * 0.4f,
+                MathF.Cos(baseAng) * spd,
+                MathF.Sin(baseAng) * spd,
+                Math.Clamp(3.2f + massPerChunk * 0.8f, 3.2f, 9.5f),
+                massPerChunk);
         }
     }
 
